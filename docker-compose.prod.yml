@@ -26,7 +26,10 @@ services:
 
   # ─── Almacenamiento de archivos ────────────────────────────────
   minio:
-    image: minio/minio:latest
+    # Versión fija, no "latest": el proyecto minio/minio quedó archivado
+    # por su autor (sin más versiones futuras) — ver deploy/README.md,
+    # sección 1, "Nota de arquitectura — almacén de objetos".
+    image: minio/minio:RELEASE.2025-10-15T17-29-55Z
     container_name: pspp-minio
     restart: always
     command: server /data --console-address ":9001"
@@ -91,7 +94,7 @@ services:
   # ─── Nginx (reverse proxy + frontend estático) ─────────────────
   # NO expone puertos al host — NPM rutea el tráfico desde afuera.
   nginx:
-    image: nginx:alpine
+    image: nginx:1.31.10-alpine3.24
     container_name: pspp-nginx
     restart: always
     volumes:

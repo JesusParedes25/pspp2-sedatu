@@ -29,6 +29,17 @@ los pasos en sí aplican igual a cualquier RHEL 9 compatible.
   endpoint S3-compatible funciona sin tocar código, solo variables de
   entorno.
 
+**Nota de arquitectura — almacén de objetos.** La plataforma consume un
+almacén compatible con el protocolo S3; no depende de un producto
+concreto. La implementación de referencia usada en los despliegues con
+Docker de este repositorio (`docker-compose.yml`, `docker-compose.prod.yml`)
+es MinIO, fijada a una versión específica en vez de a la etiqueta
+`latest`, de modo que una actualización de la imagen no ocurra sin que
+alguien la decida. El estado del proyecto que publica esa implementación
+está documentado en su propio repositorio de origen; quien administre
+este despliegue puede consultarlo ahí antes de decidir hacia qué
+actualizar en el futuro.
+
 ## 2. PostGIS es obligatorio
 
 La base de datos necesita la extensión PostGIS habilitada; un
