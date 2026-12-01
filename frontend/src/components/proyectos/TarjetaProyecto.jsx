@@ -2,7 +2,7 @@
  * ARCHIVO: TarjetaProyecto.jsx
  * PROPÓSITO: Card resumen de un proyecto para el grid de ListadoProyectos.
  *
- * MINI-CLASE: Cards como unidad visual de información
+ * NOTA TÉCNICA: Cards como unidad visual de información
  * ─────────────────────────────────────────────────────────────────
  * Cada tarjeta muestra un resumen compacto del proyecto: imagen
  * representativa (o gradiente por tipo), nombre, DG líder, estado,
@@ -15,6 +15,7 @@ import { Link } from 'react-router-dom';
 import EstadoChip from '../common/EstadoChip';
 import ChipFuncion from './ChipFuncion';
 import BarraProgreso from '../common/BarraProgreso';
+import { urlImagenProyecto } from '../../api/proyectos';
 import { Star, AlertTriangle, Building2, Map, FileText, Landmark, Wrench, Briefcase } from 'lucide-react';
 
 // Gradientes y íconos por tipo de proyecto (para cuando no hay imagen)
@@ -41,7 +42,7 @@ export default function TarjetaProyecto({ proyecto }) {
       {/* Imagen representativa o gradiente */}
       <div className={`h-24 relative bg-gradient-to-br ${estilo.gradiente}`}>
         {proyecto.imagen_url ? (
-          <img src={proyecto.imagen_url} alt="" className="w-full h-full object-cover" />
+          <img src={urlImagenProyecto(proyecto)} alt="" className="w-full h-full object-cover" />
         ) : (
           <div className="absolute inset-0 flex items-center justify-center opacity-20">
             <IconoTipo size={48} className="text-white" />
@@ -109,7 +110,7 @@ export default function TarjetaProyecto({ proyecto }) {
         {/* Métricas rápidas */}
         <div className="flex items-center justify-between text-xs text-gray-500 pt-2 border-t border-gray-100">
           <span>{proyecto.total_etapas || 0} etapa{parseInt(proyecto.total_etapas) !== 1 ? 's' : ''}</span>
-          <span>{proyecto.acciones_pendientes || 0} pendiente{parseInt(proyecto.acciones_pendientes) !== 1 ? 's' : ''}</span>
+          <span>{proyecto.acciones_pendientes || 0} actividad{parseInt(proyecto.acciones_pendientes) !== 1 ? 'es' : ''} por completar</span>
           {parseInt(proyecto.riesgos_activos) > 0 && (
             <span className="flex items-center text-orange-500">
               <AlertTriangle size={12} className="mr-1" />

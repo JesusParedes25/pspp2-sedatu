@@ -8,9 +8,10 @@
  *
  */
 import { useEffect, useState } from 'react';
-import { Link, useOutletContext } from 'react-router-dom';
-import { Settings, LayoutDashboard, FileText, BookText, Loader2, AlertTriangle, Clock, SlidersHorizontal, ShieldAlert } from 'lucide-react';
+import { useOutletContext } from 'react-router-dom';
+import { Settings, LayoutDashboard, FileText, BookText, Loader2, AlertTriangle, Clock, SlidersHorizontal, ShieldAlert, BarChart3 } from 'lucide-react';
 import * as proyectosApi from '../../api/proyectos';
+import FichaSeccion from '../../components/common/FichaSeccion';
 
 function formatoFechaRelativa(iso) {
   if (!iso) return 'Sin movimientos todavía';
@@ -22,39 +23,8 @@ function formatoFechaRelativa(iso) {
   return fecha.toLocaleDateString('es-MX', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
-function FichaSeccion({ to, icono: Icono, titulo, descripcion, contadores, atajos, destacada, cargandoContadores }) {
-  return (
-    <div className={`relative bg-white border rounded-xl p-4 flex flex-col gap-2.5 transition-shadow hover:shadow-md ${
-      destacada ? 'border-guinda-200 border-l-4 border-l-guinda-500' : 'border-gray-200'
-    }`}>
-      <Link to={to} className="absolute inset-0 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-guinda-400" aria-label={titulo} />
-      <div className="flex items-center gap-2.5">
-        <div className={`w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0 ${destacada ? 'bg-guinda-50 text-guinda-600' : 'bg-gray-50 text-gray-500'}`}>
-          <Icono size={18} />
-        </div>
-        <h3 className="text-sm font-semibold text-gray-900">{titulo}</h3>
-      </div>
-      <p className="text-xs text-gray-500 leading-relaxed">{descripcion}</p>
-      <div className="text-xs text-gray-400 min-h-[16px]">
-        {cargandoContadores ? (
-          <span className="inline-flex items-center gap-1"><Loader2 size={11} className="animate-spin" /> Cargando…</span>
-        ) : contadores}
-      </div>
-      {atajos && atajos.length > 0 && (
-        <div className="relative z-10 flex flex-wrap gap-x-3 gap-y-1 mt-auto pt-1">
-          {atajos.map((a, i) => (
-            <Link key={i} to={a.to} className="text-xs font-medium text-guinda-600 hover:text-guinda-800 hover:underline">
-              {a.etiqueta}
-            </Link>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
 export default function PortadaProyecto() {
-  const { proyecto, permisos, proyectoId } = useOutletContext();
+  const { permisos, proyectoId } = useOutletContext();
   const [resumen, setResumen] = useState(null);
   const [cargandoResumen, setCargandoResumen] = useState(true);
   const [errorResumen, setErrorResumen] = useState(false);
@@ -127,11 +97,26 @@ export default function PortadaProyecto() {
           to={`/proyectos/${proyectoId}/resumen`}
           icono={LayoutDashboard}
           titulo="Resumen"
-          descripcion="Consulta cómo va el proyecto: avance, indicadores, riesgos y actividad reciente."
+          descripcion="Consulta cómo va el proyecto: avance, riesgos y actividad reciente."
           cargandoContadores={cargandoResumen}
           contadores={!errorResumen && resumen && (
-            <>{resumen.avance_pct}% de avance · {resumen.indicadores_total} indicador{resumen.indicadores_total !== 1 ? 'es' : ''} · {resumen.riesgos_abiertos} riesgo{resumen.riesgos_abiertos !== 1 ? 's' : ''} abierto{resumen.riesgos_abiertos !== 1 ? 's' : ''}</>
+            <>{resumen.avance_pct}% de avance · {resumen.riesgos_abiertos} riesgo{resumen.riesgos_abiertos !== 1 ? 's' : ''} abierto{resumen.riesgos_abiertos !== 1 ? 's' : ''}</>
           )}
+        />
+        <FichaSeccion
+          to={`/proyectos/${proyectoId}/indicadores`}
+          icono={BarChart3}
+          titulo="Indicadores"
+          descripcion="Mide el resultado del proyecto: qué indicadores mide, su meta y su avance real."
+          cargandoContadores={cargandoResumen}
+          contadores={!errorResumen && resumen && (
+            <>
+              {resumen.indicadores_total} indicador{resumen.indicadores_total !== 1 ? 'es' : ''}
+              {resumen.indicadores_sin_meta > 0 && <> · {resumen.indicadores_sin_meta} sin meta</>}
+              {' '}· {formatoFechaRelativa(resumen.ultimo_movimiento_indicador)}
+            </>
+          )}
+          atajos={soloLectura ? [] : [{ etiqueta: 'Vincular indicador', to: `/proyectos/${proyectoId}/indicadores?vincular=1` }]}
         />
         <FichaSeccion
           to={`/proyectos/${proyectoId}/documentos`}
@@ -147,7 +132,7 @@ export default function PortadaProyecto() {
         <FichaSeccion
           to={`/proyectos/${proyectoId}/bitacora`}
           icono={BookText}
-          titulo="Bitácora"
+          titulo="Actividad"
           descripcion="Revisa el historial del proyecto: quién hizo qué y cuándo."
           cargandoContadores={cargandoResumen}
           contadores={!errorResumen && resumen && (

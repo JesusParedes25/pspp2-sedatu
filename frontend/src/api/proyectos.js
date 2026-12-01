@@ -2,7 +2,7 @@
  * ARCHIVO: proyectos.js
  * PROPÓSITO: Funciones de API para proyectos y proyecto_dgs.
  *
- * MINI-CLASE: Parámetros de query en GET requests
+ * NOTA TÉCNICA: Parámetros de query en GET requests
  * ─────────────────────────────────────────────────────────────────
  * axios convierte el objeto { params } en query string automáticamente:
  * { estado: 'En_proceso', pagina: 1 } → ?estado=En_proceso&pagina=1
@@ -11,6 +11,7 @@
  * ─────────────────────────────────────────────────────────────────
  */
 import client from './client';
+import { subirArchivo, conTiempoDeProceso } from './transferencias';
 import { nombreDeContentDisposition } from '../utils/nombreDescarga';
 
 export async function listarProyectos(filtros = {}) {
@@ -37,10 +38,12 @@ export async function obtenerProyecto(id) {
 // extrae de ahí en vez de reconstruirlo aquí, para que quede idéntico al
 // que ya sanitizó el backend (sin repetir esa lógica en el frontend).
 export async function exportarProyecto(id, formato = 'xlsx') {
-  const response = await client.get(`/proyectos/${id}/exportar`, {
+  // El servidor arma el Excel antes de contestar: límite de proceso (5 min),
+  // no el de 30 s de una petición normal.
+  const response = await client.get(`/proyectos/${id}/exportar`, conTiempoDeProceso({
     params: { formato },
     responseType: 'blob',
-  });
+  }));
 
   const nombreArchivo = nombreDeContentDisposition(
     response.headers['content-disposition'], `proyecto.${formato}`);
@@ -101,6 +104,13 @@ export async function obtenerActividadRecienteProyecto(id) {
   return data.datos;
 }
 
+// Bloque 3.2 (navegación del árbol): etapas/acciones/tareas que el
+// Cronograma no puede dibujar como barra por falta de fecha.
+export async function obtenerActividadesSinFecha(id) {
+  const { data } = await client.get(`/proyectos/${id}/actividades-sin-fecha`);
+  return data.datos;
+}
+
 // Pestaña "Bitácora" — TODO lo que pasa en el proyecto (comentarios,
 // archivos, riesgos, avance/estatus, miembros, indicadores), paginado y
 // filtrable. A diferencia de obtenerActividadRecienteProyecto (widget
@@ -122,18 +132,27 @@ export async function obtenerPortadaResumen(id) {
   return data.datos;
 }
 
-export async function subirImagenProyecto(id, archivo) {
+// URL de la portada de un proyecto, o null si no tiene. El backend manda
+// `imagen_url` como "/api/v1/proyectos/:id/imagen" (ruta fija), que solo
+// sirve si la API vive en /api/v1 de la raíz del dominio. Se arma aquí
+// contra la misma base que usa el resto de las llamadas (VITE_API_URL),
+// para que funcione igual si la institución publica la API bajo otro
+// prefijo (p. ej. /pspp/api/v1). La imagen siempre pasa por el backend.
+export function urlImagenProyecto(proyecto) {
+  if (!proyecto?.imagen_url || !proyecto.id) return null;
+  return `${client.defaults.baseURL}/proyectos/${proyecto.id}/imagen`;
+}
+
+export async function subirImagenProyecto(id, archivo, opciones = {}) {
   const formData = new FormData();
   formData.append('imagen', archivo);
-  const { data } = await client.post(`/proyectos/${id}/imagen`, formData, {
-    headers: { 'Content-Type': 'multipart/form-data' },
-  });
-  return data;
+  return subirArchivo(`/proyectos/${id}/imagen`, formData, archivo, opciones);
 }
 
 // Crea un proyecto nuevo copiando la estructura de `id`.
 // `incluir` es { fechas, territorio, indicadores, participantes, archivos }.
 export async function duplicarProyecto(id, { nombre, incluir }) {
-  const { data } = await client.post(`/proyectos/${id}/duplicar`, { nombre, incluir });
+  // Con "Archivos adjuntos" copia cada objeto en el almacén: límite de proceso.
+  const { data } = await client.post(`/proyectos/${id}/duplicar`, { nombre, incluir }, conTiempoDeProceso());
   return data;
 }

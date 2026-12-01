@@ -38,18 +38,6 @@ services:
     networks:
       - pspp-network
 
-  # ─── GeoServer (WMS/WFS) ──────────────────────────────────────
-  geoserver:
-    image: kartoza/geoserver:2.23.0
-    container_name: pspp-geoserver
-    restart: always
-    environment:
-      GEOSERVER_ADMIN_PASSWORD: ${GEOSERVER_ADMIN_PASSWORD}
-    volumes:
-      - geoserver_prod:/opt/geoserver/data_dir
-    networks:
-      - pspp-network
-
   # ─── Backend API ───────────────────────────────────────────────
   backend:
     build:
@@ -66,18 +54,32 @@ services:
       DB_PASSWORD: ${DB_PASSWORD}
       DB_NAME: ${DB_NAME}
       JWT_SECRET: ${JWT_SECRET}
-      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN}
+      JWT_INACTIVIDAD_HORAS: ${JWT_INACTIVIDAD_HORAS}
+      JWT_SESION_MAX_HORAS: ${JWT_SESION_MAX_HORAS}
       MINIO_ENDPOINT: minio
       MINIO_PORT: ${MINIO_PORT}
       MINIO_USE_SSL: "false"
       MINIO_USER: ${MINIO_USER}
       MINIO_PASSWORD: ${MINIO_PASSWORD}
       MINIO_BUCKET: ${MINIO_BUCKET}
-      GEOSERVER_URL: http://geoserver:8080/geoserver
       FRONTEND_URL: ${FRONTEND_URL}
       PORT: 3000
       PASSWORD_USER: ${PASSWORD_USER}
       SUPERADMIN_EMAIL: ${SUPERADMIN_EMAIL}
+      SMTP_HOST: ${SMTP_HOST}
+      SMTP_PUERTO: ${SMTP_PUERTO}
+      SMTP_USUARIO: ${SMTP_USUARIO}
+      SMTP_CONTRASENA: ${SMTP_CONTRASENA}
+      SMTP_SEGURO: ${SMTP_SEGURO}
+      CORREO_REMITENTE: ${CORREO_REMITENTE}
+      CORREO_REMITENTE_NOMBRE: ${CORREO_REMITENTE_NOMBRE}
+      PROXY_SALTOS_CONFIABLES: ${PROXY_SALTOS_CONFIABLES}
+      LIMITE_PETICIONES_LOGIN_VENTANA_MIN: ${LIMITE_PETICIONES_LOGIN_VENTANA_MIN}
+      LIMITE_PETICIONES_LOGIN_MAX: ${LIMITE_PETICIONES_LOGIN_MAX}
+      LIMITE_PETICIONES_RECUPERACION_VENTANA_MIN: ${LIMITE_PETICIONES_RECUPERACION_VENTANA_MIN}
+      LIMITE_PETICIONES_RECUPERACION_MAX: ${LIMITE_PETICIONES_RECUPERACION_MAX}
+      LIMITE_PETICIONES_API_VENTANA_MIN: ${LIMITE_PETICIONES_API_VENTANA_MIN}
+      LIMITE_PETICIONES_API_MAX: ${LIMITE_PETICIONES_API_MAX}
     depends_on:
       postgres:
         condition: service_healthy
@@ -120,7 +122,6 @@ services:
 volumes:
   pgdata_prod:
   minio_prod:
-  geoserver_prod:
   frontend_build:
 
 networks:

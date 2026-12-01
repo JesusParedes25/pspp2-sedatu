@@ -4,7 +4,7 @@
  *            usuario es responsable/asignado) y Agenda (el módulo de Agenda
  *            existente, embebido tal cual).
  *
- * MINI-CLASE: dos ejes distintos, dos grupos distintos
+ * NOTA TÉCNICA: dos ejes distintos, dos grupos distintos
  * ─────────────────────────────────────────────────────────────────
  * "Por estado" y "Alertas" miden cosas diferentes y no son comparables
  * entre sí — por eso van en grupos separados, con encabezado, en vez de
@@ -37,15 +37,8 @@ import ArbolActividadesProyecto from '../components/nodos/ArbolActividadesProyec
 import AvisoPartesDelegadas from '../components/common/AvisoPartesDelegadas';
 import EmptyState from '../components/common/EmptyState';
 import { formatearEstado } from '../utils/estados';
-import { DIAS_POR_VENCER } from '../components/common/SemaforoDot';
 import Agenda from './Agenda';
-
-const PERIODOS = [
-  { id: 'semana', label: 'Semana', dias: 7 },
-  { id: 'mes', label: 'Mes', dias: 30 },
-  { id: 'trimestre', label: 'Trimestre', dias: 90 },
-  { id: 'anio', label: 'Año', dias: 365 },
-];
+import { PERIODOS, diasRestantes, disponiblesPorPeriodo, categoriasAlerta } from '../utils/resumenMisActividades';
 
 // Grupo "Por estado": partición exacta de `estado` — cada actividad cae
 // en EXACTAMENTE una de estas 5 categorías (igualdad directa, nunca un
@@ -73,25 +66,6 @@ const CATEGORIAS_ALERTA = [
   // nada lo notara.
   { id: 'proximas', lbl: 'Por vencer', I: Clock, iconCls: 'text-amber-400', activoCls: 'bg-amber-500 text-white' },
 ];
-
-function diasRestantes(fecha) {
-  if (!fecha) return null;
-  const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
-  const [y, m, d] = String(fecha).slice(0, 10).split('-').map(Number);
-  if (!y) return null;
-  return Math.ceil((new Date(y, m - 1, d) - hoy) / 86400000);
-}
-
-// A qué categorías de ALERTA pertenece un ítem (puede ser varias a la
-// vez, o ninguna) — eje de urgencia por fecha, nunca de estado.
-function categoriasAlerta(it) {
-  const cats = new Set();
-  const activo = it.estado !== 'Completada' && it.estado !== 'Cancelada';
-  const d = diasRestantes(it.fecha_fin);
-  if (activo && d !== null && d < 0) cats.add('vencidas');
-  if (activo && d !== null && d >= 0 && d <= DIAS_POR_VENCER) cats.add('proximas');
-  return cats;
-}
 
 // Grupo "Por estado": partición exacta — recorre la lista una vez y cada
 // ítem incrementa EXACTAMENTE un contador (ESTADO_A_CATEGORIA cubre los
@@ -163,13 +137,7 @@ export default function MisActividades() {
   // conteos se calculaban sobre `disponibles` sin recortar, y la lista
   // sí lo recortaba — una tarjeta podía marcar "30" con la lista
   // mostrando 3, o vacía).
-  const disponiblesPeriodo = useMemo(() => {
-    const dias = PERIODOS.find(p => p.id === periodo)?.dias ?? 30;
-    return items.filter(it => {
-      const d = diasRestantes(it.fecha_fin);
-      return d === null || d < 0 || d <= dias;
-    });
-  }, [items, periodo]);
+  const disponiblesPeriodo = useMemo(() => disponiblesPorPeriodo(items, periodo), [items, periodo]);
 
   // Filtro de estado/alerta. Sin selección ("Todas") = comportamiento de
   // siempre: oculta Completadas y Canceladas (ninguna de las dos necesita
@@ -219,7 +187,7 @@ export default function MisActividades() {
       </div>
 
       <div className="flex gap-1 bg-gray-100 rounded-lg p-1 w-fit">
-        {[{ id: 'pendientes', lbl: 'Pendientes', I: ListChecks }, { id: 'agenda', lbl: 'Agenda', I: CalendarDays }].map(({ id, lbl, I }) => (
+        {[{ id: 'pendientes', lbl: 'Lista', I: ListChecks }, { id: 'agenda', lbl: 'Agenda', I: CalendarDays }].map(({ id, lbl, I }) => (
           <button key={id} onClick={() => setTab(id)}
             className={`flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md transition-all ${tab === id ? 'bg-white text-guinda-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
             <I size={13} />{lbl}
@@ -233,7 +201,7 @@ export default function MisActividades() {
             <EmptyState
               icono={AlertTriangle}
               titulo="No se pudieron cargar las actividades"
-              subtitulo="Hubo un problema al conectar con el servidor. Esto no significa que tus actividades se hayan perdido — intenta de nuevo."
+              subtitulo="Hubo un problema al conectar con el servidor. Esto no significa que tus actividades se hayan perdido, intenta de nuevo."
               accion="Reintentar"
               onAccion={cargar}
             />
@@ -243,7 +211,7 @@ export default function MisActividades() {
 
           {/* Total — encabeza, no es un filtro ni se mezcla con los grupos
               de abajo. "Por estado" y "Alertas" son dos ejes distintos (ver
-              mini-clase arriba): cada uno con su propio encabezado, para
+              nota técnica arriba): cada uno con su propio encabezado, para
               que no vuelvan a leerse como una sola serie de números que
               "debería" sumar. */}
           <div className="card p-4 flex items-center gap-2.5">

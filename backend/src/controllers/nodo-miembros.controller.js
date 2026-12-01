@@ -10,6 +10,9 @@ const { crearNotificacion } = require('../utils/notificaciones');
 const { registrarActividad } = require('../utils/actividad-log');
 const { etiquetaFuncion } = require('../utils/etiquetas-funcion');
 const pool = require('../db/pool');
+const { registrarAuditoria } = require('../utils/auditoria');
+const { enviarCorreo, enlaceNotificaciones, enlaceProyecto, destinoTexto } = require('../utils/correo');
+const correoTextos = require('../utils/correoTextos');
 
 // Extrae tipo ('etapa' | 'accion') del path y el id del nodo
 function parseTipoId(req) {
@@ -75,6 +78,16 @@ async function notificarNuevoMiembroNodo(tipo, idNodo, idUsuarioNuevo, rol, quie
       entidadId: idNodo,
       idUsuario: idUsuarioNuevo,
     });
+    const idProyecto = await obtenerProyectoIdDeNodo(tipo, idNodo);
+    const nombreProyecto = idProyecto ? (await pool.query('SELECT nombre FROM proyectos WHERE id = $1', [idProyecto])).rows[0]?.nombre : null;
+    const { rows: u } = await pool.query('SELECT nombre_completo, correo FROM usuarios WHERE id = $1', [idUsuarioNuevo]);
+    if (u[0]?.correo) {
+      const { asunto, texto } = correoTextos.asignacion({
+        nombre: u[0].nombre_completo, quien: quienInvita, funcion: rol,
+        destino: destinoTexto({ tipoNodo: tipo, nombreNodo, nombreProyecto }), enlace: enlaceNotificaciones(),
+      });
+      await enviarCorreo({ para: u[0].correo, asunto, texto });
+    }
   } catch (err) {
     console.error('[nodo-miembros] Error al notificar nuevo miembro:', err.message);
   }
@@ -201,6 +214,10 @@ async function agregar(req, res, next) {
       titulo: `${nombreObjetivo} agregado a ${ETIQUETA_POR_TIPO[tipo]} "${nombreNodo}"`,
       descripcion: `${req.usuario?.nombre_completo || 'Alguien'} agregó a ${nombreObjetivo} como ${etiquetaRol} en ${ETIQUETA_POR_TIPO[tipo]} "${nombreNodo}".`,
     });
+    await registrarAuditoria({
+      tabla: 'nodo_miembros', registroId: miembro.id, campoModificado: 'fila',
+      valorNuevo: miembro, operacion: 'INSERT', idUsuario: req.usuario?.id || null
+    });
 
     res.status(201).json({ datos: miembro, mensaje: 'Miembro agregado' });
   } catch (err) {
@@ -241,6 +258,11 @@ async function actualizar(req, res, next) {
       descripcion: `${req.usuario?.nombre_completo || 'Alguien'} cambió la función de ${nombreObjetivo} en ${ETIQUETA_POR_TIPO[tipo]} "${nombreNodo}"`
         + (etiquetaPrevia && etiquetaPrevia !== etiquetaNueva ? ` de ${etiquetaPrevia} a ${etiquetaNueva}.` : ` a ${etiquetaNueva}.`),
     });
+    await registrarAuditoria({
+      tabla: 'nodo_miembros', registroId: miembro.id, campoModificado: 'rol',
+      valorAnterior: previo?.rol || null, valorNuevo: rol,
+      operacion: 'UPDATE', idUsuario: req.usuario?.id || null
+    });
 
     // Si ya estaba ACEPTADO y la función de verdad cambió, avisarle: no
     // es una invitación (nada que aceptar o rechazar), es un cambio real
@@ -254,6 +276,16 @@ async function actualizar(req, res, next) {
         entidadId: idNodo,
         idUsuario: userId,
       });
+      const nombreProyecto = idProyecto ? (await pool.query('SELECT nombre FROM proyectos WHERE id = $1', [idProyecto])).rows[0]?.nombre : null;
+      const { rows: u } = await pool.query('SELECT correo FROM usuarios WHERE id = $1', [userId]);
+      if (u[0]?.correo) {
+        const { asunto, texto } = correoTextos.cambioFuncion({
+          nombre: nombreObjetivo, quien: req.usuario?.nombre_completo, funcion: rol,
+          destino: destinoTexto({ tipoNodo: tipo, nombreNodo, nombreProyecto }),
+          enlace: enlaceProyecto(idProyecto, { tipoNodo: tipo, idNodo }),
+        });
+        await enviarCorreo({ para: u[0].correo, asunto, texto });
+      }
     }
 
     res.json({ datos: miembro, mensaje: 'Rol actualizado', cambio_rol: esCambioDeFuncion });
@@ -317,6 +349,10 @@ async function eliminar(req, res, next) {
 
     const resultado = await nodoMiembrosQueries.eliminarMiembro(tipo, idNodo, userId);
     if (!resultado) return res.status(404).json({ error: true, mensaje: 'Miembro no encontrado' });
+    await registrarAuditoria({
+      tabla: 'nodo_miembros', registroId: previo.id, campoModificado: 'fila',
+      valorAnterior: previo, operacion: 'DELETE', idUsuario: req.usuario?.id || null
+    });
     if (!esAutoeliminacion) {
       await notificarRetiroNodo(tipo, idNodo, userId, req.usuario?.nombre_completo);
     }

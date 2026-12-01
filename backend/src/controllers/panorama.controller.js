@@ -3,12 +3,12 @@
  * PROPÓSITO: Endpoint GET /proyectos/:id/panorama — datos completos del tab Panorama.
  */
 const pool = require('../db/pool');
-const miembrosQueries = require('../db/queries/miembros.queries');
 const statsQueries = require('../db/queries/proyectos.stats.queries');
 const etapasQueries = require('../db/queries/etapas.queries');
 const inicioQueries = require('../db/queries/inicio.queries');
 const { semaforoEfectivo } = require('../utils/avance-semaforo');
 const { calcularAvancePorcentaje } = require('../utils/indicador-calculo');
+const { puedeVerContenidoProyecto } = require('../utils/autorizacion');
 
 // GET /proyectos/:id/panorama
 async function obtenerPanorama(req, res, next) {
@@ -34,6 +34,11 @@ async function obtenerPanorama(req, res, next) {
       return res.status(404).json({ mensaje: 'Proyecto no encontrado' });
     }
 
+    // Participación resuelta UNA sola vez aquí (paso 14 DGTIC) — solo
+    // afecta riesgos/actividad (ver abajo); el resto del Panorama es
+    // seguimiento, siempre abierto.
+    const tieneParticipacion = await puedeVerContenidoProyecto({ usuario: req.usuario, idProyecto: proyectoId });
+
     // Fetch all panorama data in parallel
     const [miembros, indicadores, cobertura, vencidos, porVencer, riesgos, actividad, estatusCualitativo] = await Promise.all([
       obtenerTodosParticipantes(proyectoId),
@@ -41,8 +46,8 @@ async function obtenerPanorama(req, res, next) {
       obtenerCoberturaProyecto(proyectoId),
       statsQueries.obtenerAtrasadas(proyectoId),
       statsQueries.obtenerProximasAVencer(proyectoId),
-      statsQueries.obtenerRiesgosDetalle(proyectoId),
-      statsQueries.obtenerActividadReciente(proyectoId),
+      statsQueries.obtenerRiesgosDetalle(proyectoId, tieneParticipacion),
+      statsQueries.obtenerActividadReciente(proyectoId, tieneParticipacion),
       // Estatus cualitativo de las etapas de ESTE proyecto. Se reusa la
       // consulta del Tablero pasándole un solo proyecto, para no tener
       // dos definiciones del mismo dato.
@@ -72,11 +77,20 @@ async function obtenerPanorama(req, res, next) {
  */
 async function obtenerIndicadoresCompletos(proyectoId) {
   const { rows: indicadores } = await pool.query(`
-    SELECT i.id, i.nombre, i.tipo, i.unidad, i.unidad_personalizada, i.etiqueta_unidad,
-      i.meta_global, i.valor_actual, i.modo_calculo, i.temporalidad, i.descripcion,
+    SELECT i.id,
+      -- Bloque 7.5 del rediseño de Indicadores: nombre/tipo/unidad en vivo
+      -- desde el catálogo cuando el indicador viene de ahí (ver la misma
+      -- nota en inicio.queries.js::obtenerIndicadoresAgregados).
+      COALESCE(c.nombre, i.nombre) AS nombre,
+      COALESCE(c.tipo, i.tipo) AS tipo,
+      COALESCE(c.unidad, i.unidad) AS unidad,
+      COALESCE(c.unidad_personalizada, i.unidad_personalizada) AS unidad_personalizada,
+      COALESCE(c.etiqueta_unidad, i.etiqueta_unidad) AS etiqueta_unidad,
+      i.meta_global, i.valor_actual, i.temporalidad, i.descripcion,
       i.id_etapa, e.nombre AS etapa_nombre,
-      i.es_publicable, i.composicion, i.tipo_grafico
+      i.composicion, i.tipo_grafico
     FROM indicadores i
+    LEFT JOIN catalogo_indicadores c ON c.id = i.id_catalogo
     LEFT JOIN etapas e ON e.id = i.id_etapa
     WHERE i.id_proyecto = $1 AND i.activo = true
     ORDER BY i.id_etapa NULLS FIRST, i.orden, i.created_at
@@ -209,6 +223,42 @@ async function obtenerTodosParticipantes(proyectoId) {
       JOIN tareas t ON nm.tipo_nodo = 'tarea' AND nm.id_nodo = t.id
       JOIN acciones a2 ON t.id_accion = a2.id
       WHERE a2.id_proyecto = $1 AND nm.estado <> 'rechazada'
+      -- Responsable directo (columna id_responsable de etapas/acciones/
+      -- tareas) sin invitación explícita en nodo_miembros para ese mismo
+      -- nodo: es el mismo hecho que funcion-efectiva.js ya usa para dar
+      -- el peldaño 'responsable' (vía 'responsable_de_nodo'), que antes
+      -- no se reflejaba aquí — alguien podía ser responsable efectivo de
+      -- una acción y no aparecer nunca en "Equipo y permisos". Si además
+      -- existe una fila nodo_miembros explícita para ese nodo, esa fila
+      -- manda (NOT EXISTS la excluye) en vez de competir con ella.
+      UNION ALL
+      SELECT e.id_responsable AS id_usuario, 'responsable' AS rol, 'etapa' AS alcance,
+             e.nombre AS nodo_nombre, 'etapa' AS nodo_tipo, e.id AS nodo_id, 'aceptada' AS estado
+      FROM etapas e
+      WHERE e.id_proyecto = $1 AND e.id_responsable IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM nodo_miembros nm2
+          WHERE nm2.tipo_nodo = 'etapa' AND nm2.id_nodo = e.id AND nm2.id_usuario = e.id_responsable
+        )
+      UNION ALL
+      SELECT a.id_responsable AS id_usuario, 'responsable' AS rol, 'accion' AS alcance,
+             a.nombre AS nodo_nombre, 'accion' AS nodo_tipo, a.id AS nodo_id, 'aceptada' AS estado
+      FROM acciones a
+      WHERE a.id_proyecto = $1 AND a.id_responsable IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM nodo_miembros nm2
+          WHERE nm2.tipo_nodo = 'accion' AND nm2.id_nodo = a.id AND nm2.id_usuario = a.id_responsable
+        )
+      UNION ALL
+      SELECT t.id_responsable AS id_usuario, 'responsable' AS rol, 'tarea' AS alcance,
+             t.nombre AS nodo_nombre, 'tarea' AS nodo_tipo, t.id AS nodo_id, 'aceptada' AS estado
+      FROM tareas t
+      JOIN acciones a3 ON t.id_accion = a3.id
+      WHERE a3.id_proyecto = $1 AND t.id_responsable IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM nodo_miembros nm2
+          WHERE nm2.tipo_nodo = 'tarea' AND nm2.id_nodo = t.id AND nm2.id_usuario = t.id_responsable
+        )
     )
     SELECT DISTINCT ON (u.id)
       u.id AS id_usuario, u.nombre_completo, u.correo, u.cargo, u.activo AS usuario_activo,
@@ -239,10 +289,13 @@ async function obtenerTodosParticipantes(proyectoId) {
 async function obtenerPanoramaRapido(req, res, next) {
   try {
     const proyectoId = req.params.id;
+    // Participación resuelta UNA sola vez aquí (paso 14 DGTIC) — solo
+    // afecta `actividad` (ver abajo).
+    const tieneParticipacion = await puedeVerContenidoProyecto({ usuario: req.usuario, idProyecto: proyectoId });
     const [etapas, estatusCualitativo, actividad] = await Promise.all([
       etapasQueries.obtenerEtapasPorProyecto(proyectoId),
       inicioQueries.obtenerEstatusCualitativo([proyectoId]),
-      inicioQueries.obtenerActividadReciente([proyectoId]),
+      inicioQueries.obtenerActividadReciente([proyectoId], tieneParticipacion),
     ]);
 
     res.json({
@@ -254,7 +307,11 @@ async function obtenerPanoramaRapido(req, res, next) {
           // sin override casi siempre está vacío y este popover se veía
           // todo gris aunque las etapas tuvieran un semáforo real.
           semaforo_efectivo: semaforoEfectivo(e),
-          avance: e.avance_actual ?? Number(e.porcentaje_calculado) ?? 0,
+          // Number(...) nunca es null/undefined (con "" o undefined da NaN),
+          // así que un `?? 0` encadenado después nunca disparaba — con
+          // porcentaje_calculado undefined, avance terminaba en NaN en vez
+          // de 0. `|| 0` sí cubre NaN.
+          avance: e.avance_actual ?? (Number(e.porcentaje_calculado) || 0),
           total_acciones: Number(e.total_acciones) || 0,
           acciones_completadas: Number(e.acciones_completadas) || 0,
         })),
@@ -265,4 +322,4 @@ async function obtenerPanoramaRapido(req, res, next) {
   } catch (err) { next(err); }
 }
 
-module.exports = { obtenerPanorama, obtenerPanoramaRapido };
+module.exports = { obtenerPanorama, obtenerPanoramaRapido, obtenerTodosParticipantes };

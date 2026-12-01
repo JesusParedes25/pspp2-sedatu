@@ -3,7 +3,7 @@
  * PROPÓSITO: Administrar el catálogo de indicadores desde el panel de
  *            superadministrador (curar lo que los usuarios dan de alta).
  *
- * MINI-CLASE: curar, no vigilar
+ * NOTA TÉCNICA: curar, no vigilar
  * ─────────────────────────────────────────────────────────────────
  * Cualquier usuario puede agregar un indicador que le falte — si no,
  * lo capturaría suelto y el catálogo quedaría desactualizado. El
@@ -74,9 +74,9 @@ function FilaUso({ indicador, onCerrar }) {
                     {u.proyecto_nombre} <ExternalLink size={10} />
                   </a>
                 </td>
-                <td className="py-1 text-gray-500">{u.dg_siglas || '—'}</td>
-                <td className="py-1 text-right text-gray-700">{u.meta_global ?? '—'}</td>
-                <td className="py-1 text-right text-gray-700">{u.valor_actual ?? '—'}</td>
+                <td className="py-1 text-gray-500">{u.dg_siglas || '-'}</td>
+                <td className="py-1 text-right text-gray-700">{u.meta_global ?? '-'}</td>
+                <td className="py-1 text-right text-gray-700">{u.valor_actual ?? '-'}</td>
               </tr>
             ))}
           </tbody>
@@ -152,7 +152,7 @@ export default function TabIndicadores() {
   }
 
   const hayCambiosSinGuardar = !!editando && JSON.stringify(editando) !== JSON.stringify(editandoInicialRef.current);
-  const { cerrarPorFondo, cerrarConConfirmacion } = useCierreConDatosSinGuardar(hayCambiosSinGuardar, () => setEditando(null));
+  const { cerrarConConfirmacion } = useCierreConDatosSinGuardar(hayCambiosSinGuardar, () => setEditando(null));
 
   return (
     <div className="space-y-4">
@@ -160,7 +160,7 @@ export default function TabIndicadores() {
         <h2 className="text-sm font-semibold text-gray-800">Catálogo de indicadores</h2>
         <p className="text-xs text-gray-500 mt-0.5">
           La definición única de cada indicador. Los proyectos eligen de aquí, así que dos
-          proyectos que miden lo mismo quedan comparables — y consolidables para enviarlos
+          proyectos que miden lo mismo quedan comparables y consolidables para enviarlos
           a otra plataforma. Cualquier usuario puede dar de alta uno que falte; aquí se curan.
         </p>
       </div>
@@ -252,7 +252,7 @@ export default function TabIndicadores() {
 
       {/* ─── Edición ─── */}
       {editando && (
-        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={cerrarPorFondo}>
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-xl shadow-xl w-full max-w-md max-h-[85vh] flex flex-col" onClick={e => e.stopPropagation()}>
             <div className="flex items-center justify-between px-5 py-3.5 border-b border-gray-100">
               <h3 className="text-sm font-semibold text-gray-900">Editar indicador</h3>
@@ -312,7 +312,7 @@ export default function TabIndicadores() {
                     <label className="block text-xs font-semibold text-gray-700 mb-1">Instrumento</label>
                     <select value={editando.instrumento || ''} onChange={e => setEditando(v => ({ ...v, instrumento: e.target.value || null }))}
                       className="w-full px-2 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:border-guinda-400">
-                      <option value="">— ninguno —</option>
+                      <option value="">(ninguno)</option>
                       {INSTRUMENTOS.map(i => <option key={i} value={i}>{i}</option>)}
                     </select>
                   </div>

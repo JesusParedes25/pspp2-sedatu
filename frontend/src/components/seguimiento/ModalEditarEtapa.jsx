@@ -4,7 +4,7 @@
  *            Permite modificar nombre, descripción, responsable, DG,
  *            dependencia, indicadores asociados e indicadores propios.
  *
- * MINI-CLASE: Reutilización del formulario de etapa
+ * NOTA TÉCNICA: Reutilización del formulario de etapa
  * ─────────────────────────────────────────────────────────────────
  * Comparte la misma estructura visual que ModalNuevaEtapa pero
  * pre-carga los datos existentes de la etapa y llama a PUT /etapas/:id
@@ -232,7 +232,7 @@ export default function ModalEditarEtapa({ etapa, proyecto, etapas = [], onGuard
               <select value={datos.id_responsable} onChange={e => actualizar('id_responsable', e.target.value)} className="input-base text-sm">
                 <option value="">Sin asignar</option>
                 {usuariosFiltrados.map(u => (
-                  <option key={u.id} value={u.id}>{u.nombre_completo} — {u.cargo}</option>
+                  <option key={u.id} value={u.id}>{u.nombre_completo} ({u.cargo})</option>
                 ))}
               </select>
             </div>

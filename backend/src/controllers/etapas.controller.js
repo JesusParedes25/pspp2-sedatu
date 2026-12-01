@@ -2,7 +2,7 @@
  * ARCHIVO: etapas.controller.js
  * PROPÓSITO: Manejar las peticiones HTTP de etapas.
  *
- * MINI-CLASE: Etapas como contenedores de acciones
+ * NOTA TÉCNICA: Etapas como contenedores de acciones
  * ─────────────────────────────────────────────────────────────────
  * Las etapas organizan las acciones de un proyecto en fases lógicas.
  * El porcentaje de una etapa se CALCULA automáticamente como promedio
@@ -19,12 +19,12 @@ const { recalcularProyecto } = require('../utils/recalculos');
 const { cambiarEstado: cambiarEstadoUtil } = require('../utils/validaciones-estado');
 const avanceSemaforo = require('../utils/avance-semaforo');
 const { tienePeldanoNodo, minimoParaPatchNodo } = require('../utils/autorizacion');
-const { recalcularAportacionesProyecto } = require('../db/queries/aportaciones.queries');
+const { procesarCambioNodo } = require('../db/queries/aportaciones.queries');
 const municipiosNodoQueries = require('../db/queries/municipios-nodo.queries');
 const { sincronizarCobertura } = require('../db/queries/cobertura-sync.queries');
-const { recalcularIndicadoresProyecto } = require('../db/queries/indicadores.queries');
 const actividadQueries = require('../db/queries/actividad.queries');
 const { puedeGestionarNodo } = require('../utils/autorizacion');
+const { registrarAuditoria } = require('../utils/auditoria');
 
 // GET /proyectos/:id/etapas — Listar etapas de un proyecto
 async function listarPorProyecto(req, res, next) {
@@ -231,7 +231,10 @@ async function patchAvanceSemaforo(req, res, next) {
           escala_territorial, instrumento, cve_ent, cve_mun, id_zm, tipo, id_responsable,
           instancia_responsable, enlace_responsable,
           nombre, descripcion, observaciones, estatus_cualitativo, municipios,
-          motivo_bloqueo, nota_resolucion } = req.body;
+          motivo_bloqueo, nota_resolucion, sumar_aportaciones } = req.body;
+  // Casilla "Sumar aportación a X" del modal de Registrar avance — ver
+  // el mismo comentario en acciones.controller.js.
+  const sumarAportaciones = sumar_aportaciones !== false;
 
   const minimo = minimoParaPatchNodo(req.body);
   if (!(await tienePeldanoNodo(req.usuario, 'etapa', etapaId, minimo))) {
@@ -262,6 +265,7 @@ async function patchAvanceSemaforo(req, res, next) {
     const esHoja = await avanceSemaforo.esEtapaHoja(etapaId, client);
 
     // Avance actual: rechazar si contenedor
+    let avanceAuditoria = null; // { anterior, nuevo } si de verdad cambia avance_actual (ver registrarAuditoria más abajo)
     if (avance_actual !== undefined) {
       if (!esHoja) {
         await client.query('ROLLBACK');
@@ -279,6 +283,7 @@ async function patchAvanceSemaforo(req, res, next) {
         return res.status(400).json({ error: true, mensaje: 'No se puede modificar el avance de un nodo bloqueado.' });
       } else if (avance_actual === null) {
         sets.push(`avance_actual = NULL, avance_override = FALSE`);
+        avanceAuditoria = { anterior: rows[0].avance_actual, nuevo: null };
       } else {
         const v = parseInt(avance_actual);
         if (isNaN(v) || v < 0 || v >= 100) {
@@ -287,6 +292,7 @@ async function patchAvanceSemaforo(req, res, next) {
         }
         sets.push(`avance_actual = $${idx}, avance_override = TRUE`);
         params.push(v); idx++;
+        avanceAuditoria = { anterior: rows[0].avance_actual, nuevo: v };
       }
     }
 
@@ -436,11 +442,12 @@ async function patchAvanceSemaforo(req, res, next) {
       const avanceEtapa = await avanceSemaforo.calcularAvanceEfectivo('etapa', etapaId, client);
       await client.query('UPDATE etapas SET porcentaje_calculado = $1 WHERE id = $2', [avanceEtapa, etapaId]);
       await recalcularProyecto(rows[0].id_proyecto, client);
-
-      // ── PART 2: Recalcular indicadores ──
-      await recalcularIndicadoresProyecto(rows[0].id_proyecto, client);
-      await recalcularAportacionesProyecto(rows[0].id_proyecto, client);
     }
+
+    // ── PART 2: movimientos de indicador por las aportaciones de ESTA
+    // etapa — mismo criterio que acciones.controller.js. Se llama ya con
+    // el estado/avance de la etapa guardados arriba.
+    await procesarCambioNodo('etapa', etapaId, { sumarAportaciones, idUsuario: req.usuario?.id }, client);
 
     // Stream de actividad: registrar cambios de estatus/avance (misma transacción)
     if (estadoCambiado) {
@@ -456,6 +463,13 @@ async function patchAvanceSemaforo(req, res, next) {
         idUsuario: req.usuario?.id, contenido: `Avance actualizado a ${avance_actual ?? 0}%`,
         metadata: { avance_actual },
       }, client);
+    }
+    if (avanceAuditoria) {
+      await registrarAuditoria({
+        tabla: 'etapas', registroId: etapaId, campoModificado: 'avance_actual',
+        valorAnterior: avanceAuditoria.anterior, valorNuevo: avanceAuditoria.nuevo,
+        idUsuario: req.usuario?.id, client
+      });
     }
     if (estatus_cualitativo !== undefined) {
       await actividadQueries.crearActividad({

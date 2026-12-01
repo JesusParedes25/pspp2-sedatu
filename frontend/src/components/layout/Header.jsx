@@ -2,7 +2,7 @@
  * ARCHIVO: Header.jsx
  * PROPÓSITO: Barra superior con breadcrumb, búsqueda y badge de notificaciones.
  *
- * MINI-CLASE: useLocation de React Router
+ * NOTA TÉCNICA: useLocation de React Router
  * ─────────────────────────────────────────────────────────────────
  * useLocation() devuelve el objeto de la URL actual con pathname,
  * search y hash. Lo usamos para generar el breadcrumb dinámicamente:
@@ -19,6 +19,7 @@ import * as proyectosApi from '../../api/proyectos';
 // Mapeo de segmentos de URL a nombres legibles
 const nombresRutas = {
   '': 'Inicio',
+  'tablero': 'Tablero General',
   'proyectos': 'Proyectos',
   'carteras': 'Carteras',
   'nuevo': 'Nuevo proyecto',
@@ -30,6 +31,7 @@ const nombresRutas = {
   'indicadores': 'Indicadores',
   'admin': 'Administración',
   'catalogos': 'Catálogos',
+  'guia-de-uso': 'Guía de uso',
 };
 
 export default function Header({ pendientes = 0 }) {

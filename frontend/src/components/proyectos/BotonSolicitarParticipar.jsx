@@ -3,7 +3,7 @@
  * PROPÓSITO: Dejar que quien ve algo y no participa en ello pida entrar,
  *            sin tener que averiguar por fuera a quién pedírselo.
  *
- * MINI-CLASE: pedir exactamente lo que se necesita
+ * NOTA TÉCNICA: pedir exactamente lo que se necesita
  * ─────────────────────────────────────────────────────────────────
  * Todos ven todos los proyectos, pero solo captura quien está escrito en
  * ellos. Eso deja un caso muy común sin resolver: alguien abre un
@@ -29,13 +29,10 @@ import {
   solicitarParticipacion, solicitarParticipacionNodo, misSolicitudes,
 } from '../../api/solicitudes';
 import { useCierreConDatosSinGuardar } from '../../hooks/useCierreConDatosSinGuardar';
-import { useAuth } from '../../context/AuthContext';
-import { construirDestino, etiquetaFuncionCorreo, textosSolicitud, enviarCorreoAsignacion } from '../../utils/correoAsignacion';
 
 const ETIQUETA_NODO = { etapa: 'esta etapa', accion: 'esta acción', tarea: 'esta tarea' };
 
 export default function BotonSolicitarParticipar({ proyecto, permisos, nodo = null, className = '' }) {
-  const { usuario } = useAuth();
   const [pendiente, setPendiente] = useState(null);
   const [abierto, setAbierto] = useState(false);
   const [funcion, setFuncion] = useState('captura');
@@ -88,44 +85,15 @@ export default function BotonSolicitarParticipar({ proyecto, permisos, nodo = nu
     setEnviando(true); setError('');
     try {
       const datos = { funcion, motivo: motivo.trim() };
-      const { datos: solicitud, destinatarios } = esDeNodo
+      const { datos: solicitud } = esDeNodo
         ? await solicitarParticipacionNodo(nodo.tipo, nodo.id, datos)
         : await solicitarParticipacion(idProyecto, datos);
       setPendiente(solicitud);
       setAbierto(false);
-      avisarDestinatarios(destinatarios);
     } catch (err) {
       setError(err.response?.data?.mensaje || 'No se pudo enviar la solicitud');
     } finally {
       setEnviando(false);
-    }
-  }
-
-  // Correo de aviso a quienes resuelven la solicitud — mismos
-  // destinatarios que ya recibieron la notificación dentro de la
-  // plataforma (destinatariosDe en el backend, reusada sin recalcular,
-  // ver docs/modelo-permisos.md sección 15.2.3). Se dispara desde el
-  // navegador de quien solicita, sin esperar ni bloquear: la solicitud
-  // ya quedó guardada y la notificación dentro de la plataforma ya se
-  // creó antes de llegar aquí — si esto falla o no hay destinatarios,
-  // no afecta nada de lo anterior.
-  function avisarDestinatarios(destinatarios) {
-    if (!destinatarios || destinatarios.length === 0) {
-      console.info('[BotonSolicitarParticipar] Solicitud sin destinatarios a quien avisar por correo — se registra y se sigue.');
-      return;
-    }
-    const quien = usuario?.nombre_completo;
-    const funcionEtiqueta = etiquetaFuncionCorreo(funcion);
-    const destino = construirDestino({
-      alcance: esDeNodo ? 'nodo' : 'proyecto',
-      nodoTipo: nodo?.tipo, nodoNombre: nodo?.nombre, proyectoNombre: nombreProyecto,
-    });
-    const textos = textosSolicitud({ quien, funcion: funcionEtiqueta, destino });
-    for (const d of destinatarios) {
-      enviarCorreoAsignacion({
-        nombreDestino: d.nombre_completo, correoDestino: d.correo,
-        destino, funcion: funcionEtiqueta, ...textos,
-      });
     }
   }
 
@@ -162,10 +130,10 @@ export default function BotonSolicitarParticipar({ proyecto, permisos, nodo = nu
 function ModalSolicitar({ queSePide, esDeNodo, nodo, nombreProyecto, funcion, setFuncion, motivo, setMotivo, error, enviando, enviar, onCerrar }) {
   // El motivo es lo único que de verdad se perdería (la función solo es un
   // selector de dos opciones, barato de volver a elegir).
-  const { cerrarPorFondo, cerrarConConfirmacion } = useCierreConDatosSinGuardar(motivo.trim().length > 0, onCerrar);
+  const { cerrarConConfirmacion } = useCierreConDatosSinGuardar(motivo.trim().length > 0, onCerrar);
 
   return (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-[9999] p-4" onClick={cerrarPorFondo}>
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-[9999] p-4">
           <div className="bg-white rounded-xl shadow-2xl w-full max-w-md" onClick={e => e.stopPropagation()}>
             <div className="flex items-center justify-between px-5 py-3 border-b">
               <h3 className="text-base font-semibold text-gray-900">
@@ -192,11 +160,11 @@ function ModalSolicitar({ queSePide, esDeNodo, nodo, nombreProyecto, funcion, se
                   onChange={e => setFuncion(e.target.value)}
                   className="input-base text-sm w-full"
                 >
-                  <option value="captura">Colaborador — capturar avances y evidencias</option>
+                  <option value="captura">Colaborador: capturar avances y evidencias</option>
                   <option value="responsable">
                     {esDeNodo
-                      ? 'Responsable — además, coordinar esta parte'
-                      : 'Responsable — además, coordinar el proyecto'}
+                      ? 'Responsable: además, coordinar esta parte'
+                      : 'Responsable: además, coordinar el proyecto'}
                   </option>
                 </select>
               </div>

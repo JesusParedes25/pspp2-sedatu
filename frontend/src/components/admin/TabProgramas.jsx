@@ -4,7 +4,7 @@
  *            Ramo 15 —la lista que se ofrece al crear o editar un
  *            proyecto— desde el panel de superadministrador.
  *
- * MINI-CLASE: retirar no es borrar
+ * NOTA TÉCNICA: retirar no es borrar
  * ─────────────────────────────────────────────────────────────────
  * Un Pp que deja de operar no se elimina: se desactiva. Desactivado
  * deja de aparecer en el desplegable de proyectos nuevos, pero los
@@ -30,15 +30,15 @@ import { useCierreConDatosSinGuardar } from '../../hooks/useCierreConDatosSinGua
 // Modalidades presupuestarias de SHCP. La letra inicial de la clave es
 // justamente la modalidad, por eso se muestran juntas.
 const MODALIDADES = [
-  { valor: 'S_Subsidio', etiqueta: 'S — Subsidio' },
-  { valor: 'U_Subsidio_Especifico', etiqueta: 'U — Subsidio específico' },
-  { valor: 'E_Prestacion_Servicios', etiqueta: 'E — Prestación de servicios' },
-  { valor: 'P_Planeacion', etiqueta: 'P — Planeación y política' },
-  { valor: 'K_Inversion', etiqueta: 'K — Inversión' },
-  { valor: 'G_Regulacion', etiqueta: 'G — Regulación' },
-  { valor: 'L_Obligacion', etiqueta: 'L — Obligaciones' },
-  { valor: 'R_Gasto_Federalizado', etiqueta: 'R — Gasto federalizado' },
-  { valor: 'M_Gasto_Administrativo', etiqueta: 'M — Gasto administrativo' },
+  { valor: 'S_Subsidio', etiqueta: 'S: Subsidio' },
+  { valor: 'U_Subsidio_Especifico', etiqueta: 'U: Subsidio específico' },
+  { valor: 'E_Prestacion_Servicios', etiqueta: 'E: Prestación de servicios' },
+  { valor: 'P_Planeacion', etiqueta: 'P: Planeación y política' },
+  { valor: 'K_Inversion', etiqueta: 'K: Inversión' },
+  { valor: 'G_Regulacion', etiqueta: 'G: Regulación' },
+  { valor: 'L_Obligacion', etiqueta: 'L: Obligaciones' },
+  { valor: 'R_Gasto_Federalizado', etiqueta: 'R: Gasto federalizado' },
+  { valor: 'M_Gasto_Administrativo', etiqueta: 'M: Gasto administrativo' },
   { valor: 'Prioritario_Nacional', etiqueta: 'Prioritario nacional' },
   { valor: 'Ramo_15', etiqueta: 'Ramo 15' },
   { valor: 'Otro', etiqueta: 'Otro' },
@@ -131,7 +131,7 @@ export default function TabProgramas() {
   }
 
   const hayCambiosSinGuardar = !!editando && JSON.stringify(editando) !== JSON.stringify(editandoInicialRef.current);
-  const { cerrarPorFondo, cerrarConConfirmacion } = useCierreConDatosSinGuardar(hayCambiosSinGuardar, () => setEditando(null));
+  const { cerrarConConfirmacion } = useCierreConDatosSinGuardar(hayCambiosSinGuardar, () => setEditando(null));
 
   return (
     <div className="space-y-4">
@@ -221,7 +221,7 @@ export default function TabProgramas() {
 
       {/* ─── Alta y edición ─── */}
       {editando && (
-        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={cerrarPorFondo}>
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-xl shadow-xl w-full max-w-md max-h-[85vh] flex flex-col" onClick={e => e.stopPropagation()}>
             <div className="flex items-center justify-between px-5 py-3.5 border-b border-gray-100">
               <h3 className="text-sm font-semibold text-gray-900">
@@ -311,7 +311,7 @@ export default function TabProgramas() {
         abierto={!!porEliminar}
         titulo="Eliminar programa"
         mensaje={porEliminar
-          ? `Se quitará «${porEliminar.clave} — ${porEliminar.nombre}» del catálogo. Ningún proyecto lo usa, así que no se pierde ningún vínculo.`
+          ? `Se quitará «${porEliminar.clave}: ${porEliminar.nombre}» del catálogo. Ningún proyecto lo usa, así que no se pierde ningún vínculo.`
           : ''}
         textoConfirmar="Sí, eliminar"
         variante="danger"

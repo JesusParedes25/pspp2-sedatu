@@ -2,7 +2,7 @@
  * ARCHIVO: acciones.queries.js
  * PROPÓSITO: Todas las queries SQL de la tabla acciones.
  *
- * MINI-CLASE: SQL parametrizado con pg ($1, $2...)
+ * NOTA TÉCNICA: SQL parametrizado con pg ($1, $2...)
  * ─────────────────────────────────────────────────────────────────
  * NUNCA concatenar valores en SQL:
  *   `WHERE id = '${id}'`  ← SQL injection, muy peligroso
@@ -208,6 +208,13 @@ async function crearAccionEnEtapa(etapaId, datos) {
     const cveEnt = datos.cve_ent !== undefined ? emptyToNull(datos.cve_ent) : (etapa.rows[0]?.cve_ent || null);
     const idZm   = datos.id_zm   !== undefined ? emptyToNull(datos.id_zm)   : (etapa.rows[0]?.id_zm   || null);
 
+    // Bloque 2.3 (modal de nueva acción): quien captura ve una sola
+    // "Fecha límite" — este valor se espeja también a fecha_fin para no
+    // romper a quien hoy la lee directo (Cronograma, Agenda, exportaciones).
+    // El fallback a datos.fecha_fin es solo por compatibilidad con algún
+    // llamador que todavía mande esa clave en vez de fecha_limite (ninguno
+    // de los que hoy llaman esta función lo hace).
+    const fechaLimite = emptyToNull(datos.fecha_limite) ?? emptyToNull(datos.fecha_fin);
     const resultado = await client.query(`
       INSERT INTO acciones (
         nombre, descripcion, tipo, fecha_inicio, fecha_fin,
@@ -218,10 +225,10 @@ async function crearAccionEnEtapa(etapaId, datos) {
       RETURNING *
     `, [
       datos.nombre, emptyToNull(datos.descripcion), datos.tipo || 'Accion_programada',
-      datos.fecha_inicio, datos.fecha_fin,
+      emptyToNull(datos.fecha_inicio), fechaLimite,
       etapaId, proyectoId, emptyToNull(subproyectoId),
       emptyToNull(datos.id_dg), emptyToNull(datos.id_direccion_area), emptyToNull(datos.id_responsable),
-      emptyToNull(datos.prioridad), emptyToNull(datos.fecha_limite),
+      emptyToNull(datos.prioridad), fechaLimite,
       emptyToNull(datos.instancia_responsable), emptyToNull(datos.enlace_responsable),
       emptyToNull(datos.observaciones),
       cveEnt, idZm
@@ -277,6 +284,9 @@ async function crearAccionEnProyecto(proyectoId, datos) {
   try {
     await client.query('BEGIN');
 
+    // Ver mismo comentario en crearAccionEnEtapa: una sola fecha límite
+    // capturada, espejada a fecha_fin para no romper a quien hoy la lee.
+    const fechaLimite = emptyToNull(datos.fecha_limite) ?? emptyToNull(datos.fecha_fin);
     const resultado = await client.query(`
       INSERT INTO acciones (
         nombre, descripcion, tipo, fecha_inicio, fecha_fin,
@@ -286,9 +296,9 @@ async function crearAccionEnProyecto(proyectoId, datos) {
       RETURNING *
     `, [
       datos.nombre, emptyToNull(datos.descripcion), datos.tipo || 'Accion_programada',
-      datos.fecha_inicio, datos.fecha_fin,
+      emptyToNull(datos.fecha_inicio), fechaLimite,
       proyectoId, emptyToNull(datos.id_dg), emptyToNull(datos.id_direccion_area), emptyToNull(datos.id_responsable),
-      emptyToNull(datos.prioridad), emptyToNull(datos.fecha_limite),
+      emptyToNull(datos.prioridad), fechaLimite,
       emptyToNull(datos.instancia_responsable), emptyToNull(datos.enlace_responsable),
       emptyToNull(datos.observaciones)
     ]);
@@ -885,28 +895,6 @@ async function importarEstructuraCSV(proyectoId, filas) {
   }
 }
 
-// Alterna una subacción entre Completada (100%) y Pendiente (0%),
-// luego recalcula el % de la acción padre como promedio ponderado.
-async function toggleSubaccion(subaccionId) {
-  const sub = await pool.query('SELECT * FROM acciones WHERE id = $1', [subaccionId]);
-  if (!sub.rows[0]) throw new Error('Subacción no encontrada');
-  const s = sub.rows[0];
-  if (!s.id_accion_padre) throw new Error('Esta acción no es una subacción');
-
-  const nuevoEstado = s.estado === 'Completada' ? 'Pendiente' : 'Completada';
-  const nuevoPct = nuevoEstado === 'Completada' ? 100 : 0;
-
-  await pool.query(
-    `UPDATE acciones SET estado = $1, porcentaje_avance = $2, updated_at = NOW() WHERE id = $3`,
-    [nuevoEstado, nuevoPct, subaccionId]
-  );
-
-  // Recalcular padre como promedio ponderado de subacciones
-  await recalcularAccionDesdeSubs(s.id_accion_padre);
-
-  return { id: subaccionId, estado: nuevoEstado, porcentaje_avance: nuevoPct };
-}
-
 // Recalcula el % de una acción padre desde sus subacciones (promedio ponderado).
 // Acepta client de transacción para uso atómico.
 async function recalcularAccionDesdeSubs(accionPadreId, client) {
@@ -965,27 +953,20 @@ async function actualizarIndicadoresAccion(accionId, indicadoresAsociados) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    // Indicadores afectados por este reemplazo (los que perdían aportación
-    // y los que la ganan) — se recalculan al final, ver comentario abajo.
-    const previos = await client.query(
-      'SELECT DISTINCT id_indicador FROM indicador_aportaciones WHERE id_accion = $1', [accionId]
-    );
-    const idsAfectados = new Set(previos.rows.map(r => r.id_indicador));
-    for (const ia of (indicadoresAsociados || [])) idsAfectados.add(ia.id_indicador);
-
     // FK id_accion de indicador_aportaciones es ON DELETE CASCADE por
     // acción; aquí se reemplaza el set completo de esta acción, así que
     // se borra explícito antes de recrear (igual que antes con
-    // accion_indicador).
+    // accion_indicador). Reemplazar el conjunto NO deshace los
+    // movimientos que el vínculo anterior ya haya generado — son
+    // historia capturada (mismo criterio que etapas.queries.js::
+    // actualizarEtapa y aportaciones.controller.js::eliminar).
     await client.query('DELETE FROM indicador_aportaciones WHERE id_accion = $1', [accionId]);
     await vincularIndicadores(client, accionId, indicadoresAsociados);
-    // Recalcular de inmediato: esta acción puede ya estar Completada al
-    // momento de editar sus aportaciones — sin esto, el indicador se
-    // queda desactualizado hasta el próximo cambio de estado de
-    // cualquier otro nodo del proyecto.
-    for (const idIndicador of idsAfectados) {
-      await aportacionesQueries.recalcularUnIndicador(idIndicador, client);
-    }
+    // Procesar de inmediato: esta acción puede ya estar Completada (o
+    // tener avance) al momento de editar sus aportaciones — sin esto,
+    // el indicador no refleja el vínculo nuevo hasta el próximo cambio
+    // de estado/avance de esta misma acción.
+    await aportacionesQueries.procesarCambioNodo('accion', accionId, {}, client);
     await client.query('COMMIT');
     return { ok: true };
   } catch (err) {
@@ -1026,7 +1007,7 @@ async function patchCampoAccion(accionId, campo, valor) {
 
   let query, params;
   if (CAMPOS_GOBERNADOS.includes(campo)) {
-    throw new Error(`Campo no permitido: ${campo} — se cambia desde el selector de Estatus (motivo de bloqueo, cascada y auditoría), no por edición en línea.`);
+    throw new Error(`Campo no permitido: ${campo}. Se cambia desde el selector de Estatus (motivo de bloqueo, cascada y auditoría), no por edición en línea.`);
   } else if (CAMPOS_DIRECTOS.includes(campo)) {
     query = `UPDATE acciones SET ${campo} = $1, updated_at = NOW() WHERE id = $2 RETURNING *`;
     params = [valor, accionId];

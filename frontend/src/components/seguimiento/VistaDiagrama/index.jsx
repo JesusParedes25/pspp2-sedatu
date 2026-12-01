@@ -15,7 +15,7 @@ import {
   ReactFlow, ReactFlowProvider, Background, MiniMap, Panel, useReactFlow, useStore,
 } from '@xyflow/react';
 import '@xyflow/react/dist/base.css';
-import { Search, ZoomIn, ZoomOut, Maximize2, ChevronsDownUp, Loader2, X, CheckCircle2 } from 'lucide-react';
+import { Search, ZoomIn, ZoomOut, Maximize2, ChevronsDownUp, ChevronsUpDown, Loader2, X, CheckCircle2 } from 'lucide-react';
 import * as etapasApi from '../../../api/etapas';
 import { useUI } from '../../../context/UIContext';
 import { useJerarquiaProyecto } from '../../../hooks/useJerarquiaProyecto';
@@ -263,7 +263,7 @@ function VistaDiagramaInterna({ proyectoId, permisos }) {
   if (arbol.length === 0) {
     return (
       <div className="flex items-center justify-center py-16 border border-gray-200 rounded-xl bg-white text-gray-400 text-sm" style={{ minHeight: '600px' }}>
-        Sin etapas todavía — créalas desde la vista Detalle.
+        Sin etapas todavía: créalas desde la vista Detalle.
       </div>
     );
   }
@@ -335,6 +335,10 @@ function VistaDiagramaInterna({ proyectoId, permisos }) {
             <ChevronsDownUp size={14} />
             <span className="text-[10px] font-medium hidden sm:inline">Colapsar todo</span>
           </button>
+          <button onClick={expandirTodo} title="Expandir todo" className="p-1.5 text-gray-500 hover:text-[#7B1C3E] hover:bg-gray-50 rounded flex items-center gap-1">
+            <ChevronsUpDown size={14} />
+            <span className="text-[10px] font-medium hidden sm:inline">Expandir todo</span>
+          </button>
 
           {permisos.puedeCrearEtapa && (
             <>
@@ -365,10 +369,12 @@ function VistaDiagramaInterna({ proyectoId, permisos }) {
 
         {/* ── Leyenda (abajo a la izquierda) — idéntica a la de Detalle ── */}
         <Panel position="bottom-left" className="flex items-center flex-wrap gap-x-2.5 gap-y-1 bg-white border border-gray-200 rounded-lg shadow-sm px-3 py-1.5 text-[9px] text-gray-500 max-w-xs">
+          <span className="font-semibold text-gray-400">Urgencia:</span>
           <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full flex-shrink-0" style={{ backgroundColor: COLORES_SEMAFORO.verde }} />{LEYENDA_SEMAFORO.verde}</span>
-          <span className="flex items-center gap-1"><CheckCircle2 size={9} className="text-emerald-600 flex-shrink-0" />Completada</span>
           <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full flex-shrink-0" style={{ backgroundColor: COLORES_SEMAFORO.ambar }} />{LEYENDA_SEMAFORO.ambar}</span>
           <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full flex-shrink-0" style={{ backgroundColor: COLORES_SEMAFORO.rojo }} />{LEYENDA_SEMAFORO.rojo}</span>
+          <span className="font-semibold text-gray-400 ml-1">Sin urgencia:</span>
+          <span className="flex items-center gap-1"><CheckCircle2 size={9} className="text-emerald-600 flex-shrink-0" />Completada</span>
           <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full flex-shrink-0 border border-gray-300" style={{ backgroundColor: COLORES_SEMAFORO.gris }} />{LEYENDA_SEMAFORO.gris}</span>
         </Panel>
 

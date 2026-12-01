@@ -4,7 +4,7 @@
  *            declinando), para después de que la tarjeta pendiente
  *            desaparece de la bandeja.
  *
- * MINI-CLASE: por qué hace falta esto además de SolicitudesPorResolver
+ * NOTA TÉCNICA: por qué hace falta esto además de SolicitudesPorResolver
  * ─────────────────────────────────────────────────────────────────
  * En cuanto se resuelve una solicitud, sale de la lista de pendientes —
  * es justo lo que se espera de una bandeja de "por resolver". Pero eso
@@ -48,7 +48,7 @@ export default function SolicitudResueltaCard({ solicitud: sol }) {
       <div className="min-w-0 flex-1">
         <p className="text-xs text-gray-700">
           <span className="font-medium">{sol.nombre_completo}</span>
-          {aceptada ? ' — aceptada como ' : ' — declinada '}
+          {aceptada ? ', aceptada como ' : ', declinada '}
           {aceptada && <span className="font-medium">{sol.funcion}</span>}
           {' en '}
           {sol.id_nodo

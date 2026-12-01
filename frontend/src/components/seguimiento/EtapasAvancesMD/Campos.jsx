@@ -16,7 +16,7 @@ import { COLORES_SEMAFORO, CHIP_BG, URGENCIA_SEMAFORO } from '../../common/Semaf
 // requerido: si se confirma vacío, revierte al valor anterior sin llamar
 // onGuardar (mismo camino que Escape) — evita mandar NULL a una columna
 // NOT NULL (nombre en etapas/acciones/tareas) y que el guardado truene.
-export function CampoTextoInline({ valor, campo, onGuardar, soloLectura, placeholder, className, multiline, maxLength, iconoEditar, requerido }) {
+export function CampoTextoInline({ valor, onGuardar, soloLectura, placeholder, className, multiline, maxLength, iconoEditar, requerido }) {
   const [editando, setEditando] = useState(false);
   const [texto, setTexto] = useState(valor || '');
   const ref = useRef(null);
@@ -42,7 +42,7 @@ export function CampoTextoInline({ valor, campo, onGuardar, soloLectura, placeho
         className={`${className} ${!soloLectura ? 'cursor-pointer hover:bg-gray-50 rounded px-1 -mx-1' : ''} ${!valor && !soloLectura ? 'italic text-gray-300' : ''} ${iconoEditar ? 'inline-flex items-center gap-1.5' : ''}`}
         title={!soloLectura ? 'Clic para editar' : undefined}
       >
-        <span>{valor || placeholder || '—'}</span>
+        <span>{valor || placeholder || '-'}</span>
         {iconoEditar && !soloLectura && <Pencil size={12} className="text-gray-300 flex-shrink-0" />}
       </div>
     );
@@ -78,7 +78,7 @@ export function CampoTextoInline({ valor, campo, onGuardar, soloLectura, placeho
 }
 
 // ─── Campos editables inline ───────────────────────────────────
-export function CampoEditable({ label, valor, soloLectura }) {
+export function CampoEditable({ label, valor }) {
   return (
     <div>
       <span className="text-[10px] text-gray-400 uppercase tracking-wider block mb-0.5">{label}</span>
@@ -91,10 +91,10 @@ export function CampoEditable({ label, valor, soloLectura }) {
 // se pinta como una píldora compacta (etiqueta + valor en una línea) en
 // vez de etiqueta arriba + caja abajo. Pensado para la fila de resumen
 // (Estatus · Prioridad) donde varios campos van uno al lado del otro.
-export function CampoSelect({ label, valor, opciones, onChange, soloLectura, formatLabel, useObjects, variante }) {
+export function CampoSelect({ label, valor, opciones, onChange, soloLectura, formatLabel, useObjects, variante, autoFocus }) {
   const displayVal = useObjects
-    ? (opciones.find(o => o.value === valor)?.label || valor || '—')
-    : (formatLabel ? formatLabel(valor) : valor || '—');
+    ? (opciones.find(o => o.value === valor)?.label || valor || '-')
+    : (formatLabel ? formatLabel(valor) : valor || '-');
 
   if (variante === 'chip') {
     return (
@@ -106,9 +106,10 @@ export function CampoSelect({ label, valor, opciones, onChange, soloLectura, for
           <select
             value={valor}
             onChange={e => onChange(e.target.value)}
+            autoFocus={autoFocus}
             className="text-xs font-medium text-gray-700 bg-transparent border-none outline-none cursor-pointer max-w-[110px]"
           >
-            <option value="">—</option>
+            <option value="">-</option>
             {useObjects
               ? opciones.map(o => <option key={o.value} value={o.value}>{o.label}</option>)
               : opciones.map(o => <option key={o} value={o}>{formatLabel ? formatLabel(o) : o}</option>)
@@ -128,7 +129,7 @@ export function CampoSelect({ label, valor, opciones, onChange, soloLectura, for
         onChange={e => onChange(e.target.value)}
         className="text-xs border border-gray-200 rounded px-1.5 py-0.5 w-full bg-white focus:border-[#7B1C3E] outline-none"
       >
-        <option value="">—</option>
+        <option value="">-</option>
         {useObjects
           ? opciones.map(o => <option key={o.value} value={o.value}>{o.label}</option>)
           : opciones.map(o => <option key={o} value={o}>{formatLabel ? formatLabel(o) : o}</option>)
@@ -163,7 +164,7 @@ export function SelectorMunicipiosMultiple({ municipios, opciones, onChange, sol
               </span>
             ))}
           </div>
-        ) : <p className="text-xs text-gray-600">—</p>}
+        ) : <p className="text-xs text-gray-600">-</p>}
       </div>
     );
   }
@@ -303,7 +304,7 @@ export function CampoSemaforo({ label = 'Semáforo', valor, override, efectivo, 
           </select>
         )}
         {override && (
-          <span className="text-[9px] font-semibold bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded-full flex-shrink-0" title="Alguien forzó este color a mano — ya no sigue el cálculo automático">
+          <span className="text-[9px] font-semibold bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded-full flex-shrink-0" title="Alguien forzó este color a mano: ya no sigue el cálculo automático">
             Manual
           </span>
         )}
@@ -319,7 +320,7 @@ export function CampoSemaforo({ label = 'Semáforo', valor, override, efectivo, 
           <span className="w-3 h-3 rounded-full inline-block" style={{ backgroundColor: COLORES_SEMAFORO[colorMostrado] }} />
           <span className="text-xs">{URGENCIA_SEMAFORO[colorMostrado]}</span>
           {override && (
-            <span className="text-[9px] font-semibold bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded" title="Alguien forzó este color a mano — ya no sigue el cálculo automático">
+            <span className="text-[9px] font-semibold bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded" title="Alguien forzó este color a mano: ya no sigue el cálculo automático">
               Manual
             </span>
           )}

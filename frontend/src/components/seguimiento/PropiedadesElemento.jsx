@@ -16,7 +16,7 @@
  * solo y pasa por cambiarEstado() (motivo de bloqueo, cascada, auditoría),
  * gobernanza que un CampoSelect de este formulario no tenía.
  *
- * MINI-CLASE: por qué es autosuficiente
+ * NOTA TÉCNICA: por qué es autosuficiente
  * ─────────────────────────────────────────────────────────────────
  * Solo recibe `nodo` ({tipo, id, data}), `permisos` y `onActualizado` —
  * carga sus propios catálogos y calcula por su cuenta (sem, esContenedor)
@@ -33,11 +33,23 @@ import { formatFecha } from '../../utils/fecha';
 import { CampoSelect, CampoSemaforo } from './EtapasAvancesMD/Campos';
 import { PRIORIDADES } from './EtapasAvancesMD/utils';
 import { permisosDeNodo } from '../../hooks/usePermisos';
+import { VENTANA_POR_VENCER, VENTANA_POR_DEFECTO } from '../common/SemaforoDot';
+
+// Construida desde la constante (avance-semaforo.js en el backend,
+// espejada en SemaforoDot.jsx) — nunca un número suelto a mano, para que
+// si la escala cambia, este texto cambie con ella.
+const AYUDA_PRIORIDAD = `La prioridad adelanta el aviso de Por vencer: Crítica ${VENTANA_POR_VENCER['Crítica']} días, Muy Alta ${VENTANA_POR_VENCER['Muy Alta']}, el resto ${VENTANA_POR_DEFECTO}.`;
 
 // Campos que vive este formulario (fuera de Nombre/Estatus, que se
 // guardan solos en FichaNodo) — de aquí sale tanto el valor inicial como
 // el diff contra lo que el usuario va cambiando.
-const CAMPOS_FORM = ['semaforo', 'prioridad', 'fecha_inicio', 'fecha_limite', 'instrumento', 'escala_territorial', 'instancia_responsable', 'enlace_responsable', 'observaciones'];
+//
+// instancia_responsable/enlace_responsable NO están aquí (bloque 2.5): se
+// quitaron del formulario, tanto al crear como al editar. Un nodo que ya
+// tenga valor en alguno de los dos sigue mostrándolo, pero como texto de
+// solo lectura más abajo (leído directo de `data`, no de este estado
+// editable) — para no perder de vista lo que ya se había capturado.
+const CAMPOS_FORM = ['semaforo', 'prioridad', 'fecha_inicio', 'fecha_limite', 'instrumento', 'escala_territorial', 'observaciones'];
 function valoresDe(data) {
   const v = {};
   for (const c of CAMPOS_FORM) v[c] = data[c] ?? null;
@@ -50,7 +62,7 @@ function valoresDe(data) {
 // necesita para funcionar — `onGuardado`/`onCancelar` son opcionales,
 // para que quien lo monte con un toggle "Editar/Cerrar" (FichaNodo) pueda
 // cerrarlo también desde aquí tras guardar o cancelar.
-export default function PropiedadesElemento({ nodo, permisos: permisosProyecto, onActualizado, mostrarToast, onGuardado, onCancelar, onDirtyChange }) {
+export default function PropiedadesElemento({ nodo, permisos: permisosProyecto, onActualizado, mostrarToast, onGuardado, onCancelar, onDirtyChange, campoFoco }) {
   const { tipo, id, data } = nodo;
   // Quien fue invitado solo a una etapa captura en ella y en lo que cuelga
   // de ella, no en el resto del proyecto.
@@ -93,47 +105,27 @@ export default function PropiedadesElemento({ nodo, permisos: permisosProyecto, 
     onCancelar?.();
   }
 
-  const [catalogs, setCatalogs] = useState({ escalas: [], instrumentos: [], unidadesResponsables: [], usuarios: [] });
+  const [catalogs, setCatalogs] = useState({ escalas: [], instrumentos: [], usuarios: [] });
 
   // Cargar catálogos una vez
   useEffect(() => {
     (async () => {
       try {
-        const [escRes, instRes, urRes, usrRes] = await Promise.all([
+        const [escRes, instRes, usrRes] = await Promise.all([
           client.get('/catalogos/valores', { params: { tipo: 'escala_territorial' } }),
           client.get('/catalogos/valores', { params: { tipo: 'instrumento' } }),
-          client.get('/catalogos/valores', { params: { tipo: 'unidad_responsable' } }),
           client.get('/catalogos/usuarios'),
         ]);
         setCatalogs({
           escalas: (escRes.data.datos || []).map(c => c.valor),
           instrumentos: (instRes.data.datos || []).map(c => c.valor),
-          unidadesResponsables: (urRes.data.datos || []).map(c => c.valor),
           usuarios: usrRes.data.datos || [],
         });
       } catch (e) { console.error('Error cargando catálogos:', e); }
     })();
   }, [])
 
-  // Nombres de usuarios activos para el selector de "Enlace responsable" —
-  // más el valor ya guardado, si no está entre ellos (ver comentario del
-  // campo más abajo). `enlace_responsable` es texto libre sin FK a
-  // usuarios (migración 021) — dos personas activas distintas pueden
-  // compartir el mismo nombre_completo (pasa en datos reales, no solo en
-  // la siembra de prueba), así que se dedupe por nombre: el <select>
-  // sigue siendo ambiguo entre esas dos personas exactamente igual que ya
-  // lo era el campo de texto libre que reemplaza, pero sin repetir la
-  // misma opción dos veces.
-  const opcionesEnlaceResponsable = (() => {
-    const nombres = [...new Set(catalogs.usuarios.map(u => u.nombre_completo))];
-    if (valores.enlace_responsable && !nombres.includes(valores.enlace_responsable)) {
-      return [valores.enlace_responsable, ...nombres];
-    }
-    return nombres;
-  })();
-
   const sem = data.semaforo_efectivo || 'gris';
-  const avance = data.avance_efectivo ?? (tipo === 'etapa' ? parseFloat(data.porcentaje_calculado || 0) : parseFloat(data.porcentaje_avance || 0));
   const esContenedor = tipo === 'etapa' || (data.es_hoja === false);
 
   // Hijos — mismo cómputo que PanelDetalle, para poder sugerir fecha límite
@@ -153,6 +145,7 @@ export default function PropiedadesElemento({ nodo, permisos: permisosProyecto, 
   // fecha de sus acciones; en acción/tarea es simplemente su vencimiento.
   const labelFechaLimite = tipo === 'etapa' ? 'Fecha compromiso de la etapa'
     : tipo === 'tarea' ? 'Fecha límite de la tarea' : 'Fecha límite de la acción';
+  const sustantivoNodo = tipo === 'etapa' ? 'la etapa' : tipo === 'tarea' ? 'la tarea' : 'la acción';
   const ayudaFechaLimite = tipo === 'etapa'
     ? 'Fecha objetivo de esta etapa; puede ser distinta a las fechas de sus acciones.' : null;
 
@@ -181,17 +174,23 @@ export default function PropiedadesElemento({ nodo, permisos: permisosProyecto, 
           label="Prioridad" variante="chip"
           valor={valores.prioridad || ''} opciones={PRIORIDADES}
           onChange={v => set('prioridad', v)} soloLectura={permisos.esSoloLectura}
+          autoFocus={campoFoco === 'prioridad'}
         />
       </div>
       {/* Antes el punto de color + "Automático" no decían qué control era
           ni qué hacía elegir un color a mano — un usuario podía apagar el
-          cálculo automático del semáforo sin enterarse. La prioridad "Muy
-          Alta" también amplía el margen de "Por vencer" (calcularSemaforo,
-          backend) antes de la fecha límite, así que se menciona aquí. */}
+          cálculo automático del semáforo sin enterarse. La prioridad SÍ
+          entra en el cálculo (calcularSemaforo, backend) adelantando el
+          aviso de "Por vencer" — el detalle exacto (cuántos días por
+          prioridad) vive en AYUDA_PRIORIDAD, junto al selector de
+          Prioridad, para no repetir los números en dos lugares. */}
       {!permisos.esSoloLectura && (
-        <p className="text-[10px] text-gray-400 leading-snug mb-3">
-          Automático: se calcula con la fecha límite (la prioridad "Muy Alta" amplía el margen de "Por vencer"). Elige un color solo si quieres fijarlo a mano.
+        <p className="text-[10px] text-gray-400 leading-snug mb-1">
+          Automático: se calcula con la fecha límite; la prioridad adelanta el aviso (ver abajo). Elige un color solo si quieres fijarlo a mano.
         </p>
+      )}
+      {!permisos.esSoloLectura && (
+        <p className="text-[10px] text-gray-400 leading-snug mb-3">{AYUDA_PRIORIDAD}</p>
       )}
 
       {/* Fechas — mini-grid de 2 columnas (en nodo hoja; en contenedor la
@@ -216,6 +215,12 @@ export default function PropiedadesElemento({ nodo, permisos: permisosProyecto, 
         </div>
       </div>
       {ayudaFechaLimite && <p className="text-[10px] text-gray-400 leading-snug -mt-2 mb-2.5">{ayudaFechaLimite}</p>}
+      {/* Bloque 3.3: misma nota de consecuencia que los modales de
+          creación (3.1), siempre visible (no solo cuando está vacía)
+          para que la relación quede clara incluso después de capturar. */}
+      <p className="text-[10px] text-gray-400 leading-snug -mt-2 mb-2.5">
+        Sin fecha límite, {sustantivoNodo} no aparece en el Cronograma y su semáforo se queda en gris: la plataforma no puede avisarte cuándo está por vencer.
+      </p>
       {!valores.fecha_limite && fechaSugerida && (
         <div className="flex items-center gap-1 text-[10px] text-gray-500 -mt-2 mb-2.5">
           <span>Sugerido según {subItemLabel.toLowerCase()}: {formatFecha(fechaSugerida)}</span>
@@ -248,30 +253,27 @@ export default function PropiedadesElemento({ nodo, permisos: permisosProyecto, 
         </div>
       )}
 
-      {/* Instancia/enlace responsable — capturados al crear (ModalNuevaAccion),
-          no aplican a tarea (misma lógica que Instrumento/Escala). "Enlace
-          responsable" guarda el NOMBRE en texto plano (columna TEXT, sin
-          FK a usuarios — igual que Instancia responsable con su catálogo
-          de valores) pero se elige de la lista de usuarios activos de la
-          PSPP, como en el resto de la app, en vez de tecleo libre. Si el
-          valor ya guardado no coincide con ningún usuario activo actual
-          (capturado antes de que esa persona se diera de baja, o importado
-          de Excel con un nombre que no está en PSPP), se agrega como
-          opción aparte para no perderlo de vista ni borrarlo en silencio. */}
-      {tipo !== 'tarea' && (
+      {/* Instancia/enlace responsable — bloque 2.5: se quitaron del
+          formulario (ni se piden al crear ni se editan aquí), porque
+          duplicaban a "Responsable" sin distinguirse con claridad. Un
+          nodo que ya tenga valor guardado en alguno de los dos lo sigue
+          mostrando, pero como texto fijo — para no perder de vista lo que
+          ya se había capturado — nunca como un control editable. No
+          aplica a tarea (esa tabla no tiene estas columnas). */}
+      {tipo !== 'tarea' && (data.instancia_responsable || data.enlace_responsable) && (
         <div className="grid grid-cols-2 gap-2.5 mb-3">
-          <CampoSelect
-            label="Instancia responsable" valor={valores.instancia_responsable || ''}
-            opciones={catalogs.unidadesResponsables}
-            onChange={v => set('instancia_responsable', v || null)}
-            soloLectura={permisos.esSoloLectura}
-          />
-          <CampoSelect
-            label="Enlace responsable" valor={valores.enlace_responsable || ''}
-            opciones={opcionesEnlaceResponsable}
-            onChange={v => set('enlace_responsable', v || null)}
-            soloLectura={permisos.esSoloLectura}
-          />
+          {data.instancia_responsable && (
+            <div>
+              <span className="text-[10px] text-gray-400 block mb-0.5">Instancia responsable</span>
+              <p className="text-xs text-gray-700">{data.instancia_responsable}</p>
+            </div>
+          )}
+          {data.enlace_responsable && (
+            <div>
+              <span className="text-[10px] text-gray-400 block mb-0.5">Enlace responsable</span>
+              <p className="text-xs text-gray-700">{data.enlace_responsable}</p>
+            </div>
+          )}
         </div>
       )}
 
@@ -280,7 +282,7 @@ export default function PropiedadesElemento({ nodo, permisos: permisosProyecto, 
       <div className="mb-3">
         <span className="text-[10px] text-gray-400 block mb-0.5">Observaciones</span>
         {permisos.esSoloLectura ? (
-          <p className="text-xs text-gray-700 whitespace-pre-wrap">{valores.observaciones || '—'}</p>
+          <p className="text-xs text-gray-700 whitespace-pre-wrap">{valores.observaciones || '-'}</p>
         ) : (
           <textarea
             value={valores.observaciones || ''}
@@ -296,7 +298,7 @@ export default function PropiedadesElemento({ nodo, permisos: permisosProyecto, 
       <div className="mb-3">
         <span className="text-[10px] text-gray-400 block mb-0.5">Avance</span>
         <p className="text-xs text-gray-600">
-          {esContenedor ? 'Automático — se calcula a partir de sus partes.' : 'Manual — se registra con "Registrar avance".'}
+          {esContenedor ? 'Automático: se calcula a partir de sus partes.' : 'Manual: se registra con "Registrar avance".'}
         </p>
       </div>
 
@@ -305,11 +307,11 @@ export default function PropiedadesElemento({ nodo, permisos: permisosProyecto, 
         <span className="text-xs text-gray-600">
           {(() => {
             const resp = catalogs.usuarios.find(u => u.id === data.id_responsable);
-            return resp ? `${resp.nombre_completo}${resp.dg_siglas ? ' — ' + resp.dg_siglas : ''}` : 'Sin responsable asignado';
+            return resp ? `${resp.nombre_completo}${resp.dg_siglas ? ' (' + resp.dg_siglas + ')' : ''}` : 'Sin responsable asignado';
           })()}
         </span>
         <span className="text-[10px] text-gray-400 flex-shrink-0" title="Última actualización">
-          {data.updated_at ? new Date(data.updated_at).toLocaleString('es-MX') : '—'}
+          {data.updated_at ? new Date(data.updated_at).toLocaleString('es-MX') : '-'}
         </span>
       </div>
 

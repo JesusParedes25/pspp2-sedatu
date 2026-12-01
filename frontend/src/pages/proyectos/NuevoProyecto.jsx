@@ -2,7 +2,7 @@
  * ARCHIVO: NuevoProyecto.jsx
  * PROPÓSITO: Formulario de 4 pasos para crear un nuevo proyecto.
  *
- * MINI-CLASE: Formularios multi-paso con estado local
+ * NOTA TÉCNICA: Formularios multi-paso con estado local
  * ─────────────────────────────────────────────────────────────────
  * Un formulario multi-paso divide un formulario largo en secciones
  * manejables. El estado de TODOS los campos se mantiene en un solo
@@ -25,6 +25,7 @@ import * as accionesApi from '../../api/acciones';
 import * as carterasApi from '../../api/carteras';
 import ModalCartera from '../../components/carteras/ModalCartera';
 import { ImagePlus, X, Plus, Trash2, ChevronDown, Briefcase, Copy } from 'lucide-react';
+import { mensajeDeError } from '../../api/transferencias';
 import ModalDuplicarProyecto from '../../components/proyectos/ModalDuplicarProyecto';
 import SelectorIndicadorCatalogo from '../../components/indicadores/SelectorIndicadorCatalogo';
 import EtiquetasChipInput from '../../components/common/EtiquetasChipInput';
@@ -115,6 +116,84 @@ export default function NuevoProyecto() {
     cargarCatalogos();
   }, []);
 
+  // Enviar formulario — sin este candado, un doble clic en "Crear
+  // proyecto" duplicaba TODO: el proyecto, la cartera, la portada y cada
+  // etapa/acción planificada.
+  //
+  // Declarado antes del "return <Navigate>" de abajo a propósito: un Hook
+  // no puede quedar después de un return condicional — si puedeCrearProyecto
+  // cambia entre renders (p. ej. al terminar de cargar el usuario), este
+  // componente llamaría un número distinto de Hooks según el render,
+  // lo que corrompe el estado de todos los Hooks declarados aquí.
+  const [crearProyecto, enviando] = useEnvioUnico(async () => {
+    // Última defensa: el botón ya viene deshabilitado sin nombre, pero si
+    // se llegó aquí de cualquier otra forma, no se manda la petición.
+    if (!datos.nombre.trim()) {
+      setErrores(prev => ({ ...prev, nombre: 'El nombre del proyecto es obligatorio' }));
+      setPasoActual(0);
+      return;
+    }
+    try {
+      const respuesta = await proyectosApi.crearProyecto(datos);
+      const nuevoId = respuesta.datos.id;
+      if (datos.cartera_id) {
+        try {
+          await carterasApi.agregarProyectosACartera(datos.cartera_id, [nuevoId], true);
+        } catch (carteraErr) {
+          console.error('Error agregando el proyecto a la cartera:', carteraErr);
+          mostrarToast('Proyecto creado, pero no se pudo agregar a la cartera seleccionada', 'error');
+        }
+      }
+      // Antes un fallo de la portada solo quedaba en la consola. Se avisa
+      // al final, junto con el resultado del resto (hay un solo toast).
+      let avisoPortada = '';
+      if (imagenPortada) {
+        try {
+          await proyectosApi.subirImagenProyecto(nuevoId, imagenPortada);
+        } catch (imgErr) {
+          console.error('Error subiendo imagen de portada:', imgErr);
+          avisoPortada = ` No se pudo subir la imagen de portada: ${mensajeDeError(imgErr, 'agrégala desde Editar proyecto.')}`;
+        }
+      }
+      // Crear etapas y acciones planificadas. El proyecto ya existe en este
+      // punto, así que un fallo aquí no debe tratarse como fatal — pero
+      // tampoco debe pasar inadvertido: antes se descartaba el error en
+      // silencio y el usuario nunca se enteraba de que parte de la
+      // estructura que capturó no se guardó.
+      let fallosEstructura = 0;
+      for (const ep of etapasPlaneadas) {
+        try {
+          const resEtapa = await etapasApi.crearEtapa(nuevoId, { nombre: ep.nombre });
+          const etapaId = resEtapa.datos?.id;
+          if (etapaId && ep.acciones?.length) {
+            for (const acc of ep.acciones) {
+              try {
+                await accionesApi.crearAccionEnEtapa(etapaId, { nombre: acc });
+              } catch (accErr) {
+                console.error('Error creando acción planificada:', accErr);
+                fallosEstructura++;
+              }
+            }
+          }
+        } catch (etapaErr) {
+          console.error('Error creando etapa planificada:', etapaErr);
+          fallosEstructura += 1 + (ep.acciones?.length || 0);
+        }
+      }
+      if (fallosEstructura > 0) {
+        // Toast solo soporta 'exito'|'error'|'info' (Toast.jsx) — esto es un
+        // éxito parcial, pero 'error' es más honesto que 'info' aquí: algo
+        // que el usuario capturó no se guardó y necesita revisarlo.
+        mostrarToast(`Proyecto creado, pero ${fallosEstructura} elemento(s) de la estructura no se guardaron: revísala desde el proyecto.${avisoPortada}`, 'error');
+      } else {
+        mostrarToast(avisoPortada ? `Proyecto creado.${avisoPortada}` : 'Proyecto creado exitosamente', avisoPortada ? 'error' : 'exito');
+      }
+      navigate(`/proyectos/${nuevoId}`);
+    } catch (err) {
+      mostrarToast(mensajeDeError(err, 'Error al crear proyecto.'), 'error');
+    }
+  });
+
   function carteraCreada(nuevaCartera) {
     setCarteras(prev => [...prev, nuevaCartera]);
     actualizar('cartera_id', nuevaCartera.id);
@@ -155,74 +234,6 @@ export default function NuevoProyecto() {
     setPreviewPortada(null);
     if (refImagen.current) refImagen.current.value = '';
   }
-
-  // Enviar formulario — sin este candado, un doble clic en "Crear
-  // proyecto" duplicaba TODO: el proyecto, la cartera, la portada y cada
-  // etapa/acción planificada.
-  const [crearProyecto, enviando] = useEnvioUnico(async () => {
-    // Última defensa: el botón ya viene deshabilitado sin nombre, pero si
-    // se llegó aquí de cualquier otra forma, no se manda la petición.
-    if (!datos.nombre.trim()) {
-      setErrores(prev => ({ ...prev, nombre: 'El nombre del proyecto es obligatorio' }));
-      setPasoActual(0);
-      return;
-    }
-    try {
-      const respuesta = await proyectosApi.crearProyecto(datos);
-      const nuevoId = respuesta.datos.id;
-      if (datos.cartera_id) {
-        try {
-          await carterasApi.agregarProyectosACartera(datos.cartera_id, [nuevoId], true);
-        } catch (carteraErr) {
-          console.error('Error agregando el proyecto a la cartera:', carteraErr);
-          mostrarToast('Proyecto creado, pero no se pudo agregar a la cartera seleccionada', 'error');
-        }
-      }
-      if (imagenPortada) {
-        try {
-          await proyectosApi.subirImagenProyecto(nuevoId, imagenPortada);
-        } catch (imgErr) {
-          console.error('Error subiendo imagen de portada:', imgErr);
-        }
-      }
-      // Crear etapas y acciones planificadas. El proyecto ya existe en este
-      // punto, así que un fallo aquí no debe tratarse como fatal — pero
-      // tampoco debe pasar inadvertido: antes se descartaba el error en
-      // silencio y el usuario nunca se enteraba de que parte de la
-      // estructura que capturó no se guardó.
-      let fallosEstructura = 0;
-      for (const ep of etapasPlaneadas) {
-        try {
-          const resEtapa = await etapasApi.crearEtapa(nuevoId, { nombre: ep.nombre });
-          const etapaId = resEtapa.datos?.id;
-          if (etapaId && ep.acciones?.length) {
-            for (const acc of ep.acciones) {
-              try {
-                await accionesApi.crearAccionEnEtapa(etapaId, { nombre: acc });
-              } catch (accErr) {
-                console.error('Error creando acción planificada:', accErr);
-                fallosEstructura++;
-              }
-            }
-          }
-        } catch (etapaErr) {
-          console.error('Error creando etapa planificada:', etapaErr);
-          fallosEstructura += 1 + (ep.acciones?.length || 0);
-        }
-      }
-      if (fallosEstructura > 0) {
-        // Toast solo soporta 'exito'|'error'|'info' (Toast.jsx) — esto es un
-        // éxito parcial, pero 'error' es más honesto que 'info' aquí: algo
-        // que el usuario capturó no se guardó y necesita revisarlo.
-        mostrarToast(`Proyecto creado, pero ${fallosEstructura} elemento(s) de la estructura no se guardaron — revísala desde el proyecto`, 'error');
-      } else {
-        mostrarToast('Proyecto creado exitosamente', 'exito');
-      }
-      navigate(`/proyectos/${nuevoId}`);
-    } catch (err) {
-      mostrarToast(err.response?.data?.mensaje || 'Error al crear proyecto', 'error');
-    }
-  });
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">
@@ -339,7 +350,7 @@ export default function NuevoProyecto() {
                 onChange={e => setDatos(prev => ({ ...prev, id_dg_lider: e.target.value, id_direccion_area_lider: '' }))}
                 className="input-base">
                 <option value="">Seleccionar DG...</option>
-                {dgs.map(dg => <option key={dg.id} value={dg.id}>{dg.siglas} — {dg.nombre}</option>)}
+                {dgs.map(dg => <option key={dg.id} value={dg.id}>{dg.siglas} ({dg.nombre})</option>)}
               </select>
             </div>
             <div>
@@ -347,7 +358,7 @@ export default function NuevoProyecto() {
               <select value={datos.id_direccion_area_lider} onChange={e => actualizar('id_direccion_area_lider', e.target.value)} className="input-base">
                 <option value="">Seleccionar dirección de área...</option>
                 {direccionesArea.filter(da => !datos.id_dg_lider || da.dg_siglas === dgs.find(d => d.id === datos.id_dg_lider)?.siglas).map(da => (
-                  <option key={da.id} value={da.id}>{da.siglas} — {da.nombre}</option>
+                  <option key={da.id} value={da.id}>{da.siglas} ({da.nombre})</option>
                 ))}
               </select>
             </div>
@@ -391,13 +402,13 @@ export default function NuevoProyecto() {
                       {relacionados.length > 0 && (
                         <optgroup label={`Programas de ${siglasUsuario}`}>
                           {relacionados.map(p => (
-                            <option key={p.id} value={p.id}>{p.clave} — {p.nombre}</option>
+                            <option key={p.id} value={p.id}>{p.clave} ({p.nombre})</option>
                           ))}
                         </optgroup>
                       )}
                       <optgroup label={relacionados.length > 0 ? 'Otros programas' : 'Programas presupuestarios'}>
                         {otros.map(p => (
-                          <option key={p.id} value={p.id}>{p.clave} — {p.nombre}</option>
+                          <option key={p.id} value={p.id}>{p.clave} ({p.nombre})</option>
                         ))}
                       </optgroup>
                     </>
@@ -607,8 +618,8 @@ export default function NuevoProyecto() {
               <ResumenCampo titulo="Tipo" valor={datos.tipo?.replace(/_/g, ' ')} />
               <ResumenCampo titulo="DG Líder" valor={dgs.find(d => String(d.id) === String(datos.id_dg_lider))?.siglas || 'No seleccionada'} />
               <ResumenCampo titulo="Dirección de área" valor={direccionesArea.find(d => String(d.id) === String(datos.id_direccion_area_lider))?.siglas || 'No especificada'} />
-              <ResumenCampo titulo="Fechas" valor={`${datos.fecha_inicio || '—'} a ${datos.fecha_limite || '—'}`} />
-              <ResumenCampo titulo="Programa" valor={(() => { const p = programas.find(pr => String(pr.id) === String(datos.id_programa)); return p ? `${p.clave} — ${p.nombre}` : 'Sin programa específico'; })()} />
+              <ResumenCampo titulo="Fechas" valor={`${datos.fecha_inicio || '-'} a ${datos.fecha_limite || '-'}`} />
+              <ResumenCampo titulo="Programa" valor={(() => { const p = programas.find(pr => String(pr.id) === String(datos.id_programa)); return p ? `${p.clave} (${p.nombre})` : 'Sin programa específico'; })()} />
               <ResumenCampo titulo="Cartera" valor={carteras.find(c => String(c.id) === String(datos.cartera_id))?.nombre || 'Sin cartera'} />
               <ResumenCampo titulo="Meta" valor={datos.meta_descripcion || 'Sin descripción'} />
               <ResumenCampo titulo="Indicadores" valor={datos.indicadores.length > 0 ? `${datos.indicadores.length} indicador(es)` : 'Ninguno'} />
@@ -677,7 +688,7 @@ function FormIndicador({ indicador, indice, onCambio, onEliminar, onToggle }) {
             {indicador.nombre || 'Nuevo indicador'}
           </span>
           {indicador.meta_global && (
-            <span className="text-xs text-gray-400 flex-shrink-0">— meta: {indicador.meta_global} {etiquetaUnidad}</span>
+            <span className="text-xs text-gray-400 flex-shrink-0">Meta: {indicador.meta_global} {etiquetaUnidad}</span>
           )}
         </div>
         <div className="flex items-center gap-2 flex-shrink-0">

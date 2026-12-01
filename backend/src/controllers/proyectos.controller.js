@@ -2,7 +2,7 @@
  * ARCHIVO: proyectos.controller.js
  * PROPÓSITO: Manejar las peticiones HTTP de proyectos y proyecto_dgs.
  *
- * MINI-CLASE: Controllers en Express
+ * NOTA TÉCNICA: Controllers en Express
  * ─────────────────────────────────────────────────────────────────
  * Un controller es la función que recibe la petición HTTP (req),
  * ejecuta la lógica de negocio (llamando a queries), y devuelve
@@ -17,7 +17,7 @@ const { duplicarProyecto } = require('../db/queries/duplicar.queries');
 const {
   puedeEditarProyecto, puedeGestionarProyecto,
   puedeEditarContenidoProyecto, puedeGestionarParticipantes,
-  tienePeldanoProyecto,
+  tienePeldanoProyecto, puedeVerContenidoProyecto,
 } = require('../utils/autorizacion');
 const permisosQueries = require('../db/queries/permisos.queries');
 const indicadoresQueries = require('../db/queries/indicadores.queries');
@@ -28,17 +28,13 @@ const statsQueries = require('../db/queries/proyectos.stats.queries');
 const pool = require('../db/pool');
 const { cambiarEstado: cambiarEstadoUtil } = require('../utils/validaciones-estado');
 const { recalcularProyecto } = require('../utils/recalculos');
-const { Client: MinioClient } = require('minio');
+const fs = require('fs');
 const { v4: uuidv4 } = require('uuid');
-
-const minioClient = new MinioClient({
-  endPoint: process.env.MINIO_ENDPOINT || 'minio',
-  port: parseInt(process.env.MINIO_PORT) || 9000,
-  useSSL: process.env.MINIO_USE_SSL === 'true',
-  accessKey: process.env.MINIO_USER,
-  secretKey: process.env.MINIO_PASSWORD,
-});
-const BUCKET = process.env.MINIO_BUCKET || 'pspp-evidencias';
+const { limpiarArchivoTemporal } = require('../middleware/subidaArchivo.middleware');
+// Cliente compartido: aplica MINIO_PREFIX (antes este controller tenía su
+// propio cliente, que no lo habría aplicado).
+const { almacen } = require('../utils/minio');
+const { transmitirObjeto } = require('../utils/transmitirObjeto');
 
 // GET /proyectos — Listar proyectos con filtros y paginación
 async function listar(req, res, next) {
@@ -301,7 +297,7 @@ async function eliminar(req, res, next) {
       });
     }
 
-    const resultado = await proyectosQueries.eliminarProyecto(req.params.id);
+    const resultado = await proyectosQueries.eliminarProyecto(req.params.id, req.usuario.id);
 
     if (!resultado) {
       return res.status(404).json({
@@ -311,7 +307,7 @@ async function eliminar(req, res, next) {
       });
     }
 
-    res.json({ datos: resultado, mensaje: 'Proyecto eliminado — se puede restaurar dentro de los próximos 30 días.' });
+    res.json({ datos: resultado, mensaje: 'Proyecto eliminado. Se puede restaurar dentro de los próximos 30 días.' });
   } catch (err) {
     next(err);
   }
@@ -328,7 +324,7 @@ async function listarEliminados(req, res, next) {
 // PATCH /proyectos/:id/restaurar — Solo superadmin
 async function restaurar(req, res, next) {
   try {
-    const resultado = await proyectosQueries.restaurarProyecto(req.params.id);
+    const resultado = await proyectosQueries.restaurarProyecto(req.params.id, req.usuario.id);
     if (!resultado) {
       return res.status(404).json({ error: true, mensaje: 'Proyecto no encontrado en la papelera', codigo: 'NO_ENCONTRADO' });
     }
@@ -370,7 +366,7 @@ async function subirImagen(req, res, next) {
     const nombreUnico = `${uuidv4()}_${archivo.originalname}`;
     const rutaMinio = `proyectos/${req.params.id}/portada/${nombreUnico}`;
 
-    await minioClient.putObject(BUCKET, rutaMinio, archivo.buffer, archivo.size, {
+    await almacen.putObject(rutaMinio, fs.createReadStream(archivo.path), archivo.size, {
       'Content-Type': archivo.mimetype,
     });
 
@@ -385,13 +381,15 @@ async function subirImagen(req, res, next) {
     res.json({ datos: { imagen_url: imagenUrl }, mensaje: 'Imagen subida exitosamente' });
   } catch (err) {
     next(err);
+  } finally {
+    await limpiarArchivoTemporal(req);
   }
 }
 
 // DELETE /proyectos/:id/purgar — Elimina permanentemente desde la papelera (solo superadmin)
 async function eliminarDefinitivamente(req, res, next) {
   try {
-    const resultado = await proyectosQueries.purgarProyecto(req.params.id);
+    const resultado = await proyectosQueries.purgarProyecto(req.params.id, req.usuario.id);
     if (!resultado) {
       return res.status(404).json({ error: true, mensaje: 'Proyecto no encontrado en la papelera', codigo: 'NO_ENCONTRADO' });
     }
@@ -409,7 +407,8 @@ async function obtenerEtiquetas(req, res, next) {
   }
 }
 
-// GET /proyectos/:id/imagen — Proxy: sirve la imagen desde MinIO al navegador
+// GET /proyectos/:id/imagen: proxy que transmite la portada desde el almacén
+// (utils/transmitirObjeto.js: flujo, Range, 404 si el objeto ya no está).
 async function servirImagen(req, res, next) {
   try {
     const proyecto = await proyectosQueries.obtenerProyectoPorId(req.params.id);
@@ -417,19 +416,15 @@ async function servirImagen(req, res, next) {
       return res.status(404).json({ error: true, mensaje: 'Imagen no encontrada' });
     }
 
-    const rutaObjeto = proyecto.imagen_url;
-    const stat = await minioClient.statObject(BUCKET, rutaObjeto);
-    res.setHeader('Content-Type', stat.metaData?.['content-type'] || 'image/png');
-    res.setHeader('Content-Length', stat.size);
-    res.setHeader('Cache-Control', 'public, max-age=86400');
-
-    const stream = await minioClient.getObject(BUCKET, rutaObjeto);
-    stream.pipe(res);
+    return await transmitirObjeto(req, res, next, {
+      clave: proyecto.imagen_url,
+      nombre: 'portada',
+      disposicion: 'inline',
+      cacheControl: 'public, max-age=86400',
+      mensaje404: 'Imagen no encontrada en storage',
+    });
   } catch (err) {
-    if (err.code === 'NoSuchKey' || err.code === 'NotFound') {
-      return res.status(404).json({ error: true, mensaje: 'Imagen no encontrada en storage' });
-    }
-    next(err);
+    return next(err);
   }
 }
 
@@ -480,7 +475,11 @@ async function misPermisos(req, res, next) {
 // (obtenerActividadReciente), aquí acotado a un solo proyecto.
 async function actividadReciente(req, res, next) {
   try {
-    const datos = await inicioQueries.obtenerActividadReciente([req.params.id]);
+    // Participación resuelta UNA sola vez aquí y pasada como un solo
+    // booleano a la capa de consulta (paso 14 DGTIC) — sin ella se
+    // redacta el texto de los comentarios, no el resto del evento.
+    const tieneParticipacion = await puedeVerContenidoProyecto({ usuario: req.usuario, idProyecto: req.params.id });
+    const datos = await inicioQueries.obtenerActividadReciente([req.params.id], tieneParticipacion);
     res.json({ datos });
   } catch (err) {
     next(err);
@@ -495,6 +494,10 @@ async function actividadReciente(req, res, next) {
 async function bitacora(req, res, next) {
   try {
     const { categoria, usuarioId, desde, hasta, busqueda, etapaId, accionId, tareaId, pagina, limite } = req.query;
+    // Participación resuelta UNA sola vez aquí (paso 14 DGTIC) — sin ella
+    // se redacta el contenido de comentarios/archivos/riesgos, no el
+    // resto de la bitácora (avance, miembros, indicadores).
+    const tieneParticipacion = await puedeVerContenidoProyecto({ usuario: req.usuario, idProyecto: req.params.id });
     const resultado = await bitacoraQueries.obtenerBitacoraProyecto(req.params.id, {
       categoria: categoria || undefined,
       usuarioId: usuarioId || undefined,
@@ -511,7 +514,7 @@ async function bitacora(req, res, next) {
       // la lista — el frontend pide esto con limite=1000 y pagina() propia
       // y pagina la lista del lado del cliente sobre ese mismo arreglo.
       limite: Math.min(parseInt(limite) || 30, 1000),
-    });
+    }, tieneParticipacion);
     res.json({ datos: resultado.datos, total: resultado.total });
   } catch (err) {
     next(err);
@@ -529,12 +532,16 @@ async function bitacora(req, res, next) {
 async function portadaResumen(req, res, next) {
   try {
     const proyectoId = req.params.id;
+    // Participación resuelta UNA sola vez aquí (paso 14 DGTIC) — solo
+    // afecta el texto embebido en actividadReciente (ver abajo); el resto
+    // de la Portada son conteos, siempre abiertos.
+    const tieneParticipacion = await puedeVerContenidoProyecto({ usuario: req.usuario, idProyecto: proyectoId });
     const [
       proyecto,
       etapasTotal,
       accionesPorEstado,
       nodosVencidos,
-      indicadoresTotal,
+      indicadoresResumen,
       riesgos,
       documentosTotal,
       personasTotal,
@@ -545,12 +552,12 @@ async function portadaResumen(req, res, next) {
       statsQueries.contarEtapasProyecto(proyectoId),
       statsQueries.contarAccionesPorEstado(proyectoId),
       statsQueries.contarNodosVencidos(proyectoId),
-      statsQueries.contarIndicadoresProyecto(proyectoId),
+      statsQueries.obtenerResumenIndicadoresProyecto(proyectoId),
       statsQueries.contarRiesgosActivos(proyectoId),
       statsQueries.contarEvidenciasProyecto(proyectoId),
       statsQueries.contarParticipantesProyecto(proyectoId),
       proyectosQueries.obtenerDGsProyecto(proyectoId),
-      statsQueries.obtenerActividadReciente(proyectoId),
+      statsQueries.obtenerActividadReciente(proyectoId, tieneParticipacion),
     ]);
 
     if (!proyecto) return res.status(404).json({ mensaje: 'Proyecto no encontrado' });
@@ -565,7 +572,9 @@ async function portadaResumen(req, res, next) {
         // Seguimiento (calcularSemaforo), no solo filas de `acciones`.
         nodos_vencidos: nodosVencidos.vencidos,
         nodos_por_vencer: nodosVencidos.por_vencer,
-        indicadores_total: indicadoresTotal,
+        indicadores_total: indicadoresResumen.total,
+        indicadores_sin_meta: indicadoresResumen.sin_meta,
+        ultimo_movimiento_indicador: indicadoresResumen.ultimo_movimiento,
         riesgos_abiertos: riesgos.total,
         riesgos_criticos: riesgos.criticos,
         documentos_total: documentosTotal,

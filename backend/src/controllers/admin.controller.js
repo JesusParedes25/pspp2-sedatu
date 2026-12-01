@@ -5,9 +5,12 @@
  * - Reemplazo transaccional de shapefiles geográficos
  */
 const pool = require('../db/pool');
-const XLSX = require('xlsx');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
+const { limpiarArchivoTemporal } = require('../middleware/subidaArchivo.middleware');
+const { registrarAuditoria } = require('../utils/auditoria');
+const { enviarCorreo } = require('../utils/correo');
+const correoTextos = require('../utils/correoTextos');
 
 // ─── CATÁLOGOS ─────────────────────────────────────────────────
 
@@ -120,7 +123,7 @@ async function reemplazarShapefile(req, res, next) {
     }
 
     const AdmZip = require('adm-zip');
-    const zip = new AdmZip(req.file.buffer);
+    const zip = new AdmZip(req.file.path);
     const entries = zip.getEntries();
 
     // Determinar si es geojson o shapefile
@@ -220,7 +223,9 @@ async function reemplazarShapefile(req, res, next) {
     } finally {
       client.release();
     }
-  } catch (err) { next(err); }
+  } catch (err) { next(err); } finally {
+    await limpiarArchivoTemporal(req);
+  }
 }
 
 // GET /admin/geo/zonas-metropolitanas — Lista ZMs para selector
@@ -252,6 +257,26 @@ async function listarUsuarios(req, res, next) {
   } catch (err) { next(err); }
 }
 
+// 'direccion' y 'direccion_general' solo ven algo por su bono institucional
+// (utils/alcanceProyectos.js, utils/funcion-efectiva.js) si tienen asignada
+// la Dirección de Área / Dirección General correspondiente — sin eso, la
+// cuenta queda creada pero sin ver ningún proyecto, sin ningún aviso que lo
+// explique (paso 15 DGTIC, CAMBIO 1: el bono de 'direccion' bajó de DG a
+// Dirección de Área; antes de este cambio, un 'direccion' sin área todavía
+// veía los proyectos de su DG, así que el hueco no era visible). Null-safe
+// en el resto del código a propósito (ver docs/modelo-permisos.md sección
+// 9.1) — aquí, en cambio, SÍ se exige, porque el silencio de "cae a cero
+// sin explicación" es peor que negar el guardado con el motivo exacto.
+function errorAlcanceRol(rol, idDg, idDireccionArea) {
+  if (rol === 'direccion' && !idDireccionArea) {
+    return 'El rol "direccion" exige asignar una Dirección de Área: sin ella, esta cuenta no vería ningún proyecto.';
+  }
+  if (rol === 'direccion_general' && !idDg) {
+    return 'El rol "direccion_general" exige asignar una Dirección General: sin ella, esta cuenta no vería ningún proyecto.';
+  }
+  return null;
+}
+
 // POST /admin/usuarios — crear usuario (sin password; se envía link de activación)
 async function crearUsuario(req, res, next) {
   try {
@@ -259,6 +284,9 @@ async function crearUsuario(req, res, next) {
     if (!nombre_completo || !correo || !rol) {
       return res.status(400).json({ error: true, mensaje: 'nombre_completo, correo y rol son requeridos' });
     }
+    const errorAlcance = errorAlcanceRol(rol, id_dg, id_direccion_area);
+    if (errorAlcance) return res.status(400).json({ error: true, mensaje: errorAlcance });
+
     const { rows: exist } = await pool.query('SELECT id FROM usuarios WHERE correo = $1', [correo]);
     if (exist.length > 0) return res.status(409).json({ error: true, mensaje: 'Ya existe un usuario con ese correo' });
 
@@ -281,7 +309,10 @@ async function crearUsuario(req, res, next) {
     const baseUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
     const invite_link = `${baseUrl}/activar-cuenta?token=${token}`;
 
-    res.status(201).json({ datos: { ...usuario, token, invite_link }, mensaje: 'Usuario creado' });
+    const { asunto, texto } = correoTextos.invitacion({ nombre: usuario.nombre_completo, inviteLink: invite_link });
+    const resultadoCorreo = await enviarCorreo({ para: usuario.correo, asunto, texto });
+
+    res.status(201).json({ datos: { ...usuario, token, invite_link, correo_enviado: resultadoCorreo.enviado }, mensaje: 'Usuario creado' });
   } catch (err) { next(err); }
 }
 
@@ -290,6 +321,18 @@ async function editarUsuario(req, res, next) {
   try {
     const { id } = req.params;
     const { nombre_completo, correo, cargo, rol, id_dg, id_direccion_area } = req.body;
+
+    // Fotografía ANTES del UPDATE — rol/id_dg/id_direccion_area deciden el
+    // alcance de permisos de la cuenta (ver autorizacion.js), así que un
+    // cambio aquí necesita antes/después, no solo un título genérico. Se
+    // pide antes de armar el UPDATE porque también hace falta para
+    // completar, con lo que esta petición no toca, el rol/DG/área
+    // RESULTANTE que valida errorAlcanceRol más abajo.
+    const { rows: [antes] } = await pool.query(
+      'SELECT nombre_completo, correo, cargo, rol, id_dg, id_direccion_area FROM usuarios WHERE id = $1', [id]
+    );
+    if (!antes) return res.status(404).json({ error: true, mensaje: 'Usuario no encontrado' });
+
     const sets = []; const params = []; let i = 1;
     if (nombre_completo !== undefined) { sets.push(`nombre_completo=$${i++}`); params.push(nombre_completo); }
     if (correo !== undefined) { sets.push(`correo=$${i++}`); params.push(correo); }
@@ -298,24 +341,64 @@ async function editarUsuario(req, res, next) {
     if (id_dg !== undefined) { sets.push(`id_dg=$${i++}`); params.push(id_dg || null); }
     if (id_direccion_area !== undefined) { sets.push(`id_direccion_area=$${i++}`); params.push(id_direccion_area || null); }
     if (sets.length === 0) return res.status(400).json({ error: true, mensaje: 'Nada que actualizar' });
+
+    // Rol/DG/área RESULTANTES (lo que llega en esta petición, o lo que ya
+    // tenía si esta petición no lo toca) — un PUT que solo cambia el
+    // nombre no debe poder dejar pasar silenciosamente una combinación
+    // rol+alcance que nunca se habría aceptado al crearla (cuentas de
+    // antes de este paso).
+    const rolFinal = rol !== undefined ? rol : antes.rol;
+    const idDgFinal = id_dg !== undefined ? (id_dg || null) : antes.id_dg;
+    const idAreaFinal = id_direccion_area !== undefined ? (id_direccion_area || null) : antes.id_direccion_area;
+    const errorAlcance = errorAlcanceRol(rolFinal, idDgFinal, idAreaFinal);
+    if (errorAlcance) return res.status(400).json({ error: true, mensaje: errorAlcance });
+
     params.push(id);
+
     const { rows } = await pool.query(
       `UPDATE usuarios SET ${sets.join(', ')} WHERE id = $${i} RETURNING id, nombre_completo, correo, cargo, rol, id_dg, id_direccion_area`,
       params
     );
-    if (!rows[0]) return res.status(404).json({ error: true, mensaje: 'Usuario no encontrado' });
+
+    const { nombre_completo: n, correo: c, cargo: cg, rol: r, id_dg: dg, id_direccion_area: da } = rows[0];
+    await registrarAuditoria({
+      tabla: 'usuarios', registroId: id, campoModificado: 'ficha',
+      valorAnterior: antes,
+      valorNuevo: { nombre_completo: n, correo: c, cargo: cg, rol: r, id_dg: dg, id_direccion_area: da },
+      operacion: 'UPDATE', idUsuario: req.usuario?.id || null
+    });
+
     res.json({ datos: rows[0], mensaje: 'Usuario actualizado' });
   } catch (err) { next(err); }
 }
 
 // PATCH /admin/usuarios/:id/toggle — activar/desactivar
+//
+// Desactivar sube token_version además de apagar `activo`: así, quien
+// tuviera sesión abierta pierde el acceso a la API de inmediato (ver
+// auth.middleware.js), en vez de seguir entrando hasta que su token
+// expirara solo. El CASE lee el `activo` DE ANTES del UPDATE (en
+// PostgreSQL, todas las expresiones del SET ven la fila previa, no el
+// resultado de otras columnas del mismo UPDATE), así que solo sube en la
+// transición activo→inactivo; reactivar no fuerza un re-login de nadie
+// más, porque no hay "nadie más" con sesión que revocar en ese sentido.
 async function toggleUsuario(req, res, next) {
   try {
     const { id } = req.params;
     const { rows } = await pool.query(
-      'UPDATE usuarios SET activo = NOT activo WHERE id = $1 RETURNING id, activo', [id]
+      `UPDATE usuarios
+       SET activo = NOT activo,
+           token_version = CASE WHEN activo THEN token_version + 1 ELSE token_version END
+       WHERE id = $1
+       RETURNING id, activo`,
+      [id]
     );
     if (!rows[0]) return res.status(404).json({ error: true, mensaje: 'Usuario no encontrado' });
+    await registrarAuditoria({
+      tabla: 'usuarios', registroId: id, campoModificado: 'activo',
+      valorAnterior: !rows[0].activo, valorNuevo: rows[0].activo,
+      operacion: 'UPDATE', idUsuario: req.usuario?.id || null
+    });
     res.json({ datos: rows[0], mensaje: rows[0].activo ? 'Usuario activado' : 'Usuario desactivado' });
   } catch (err) { next(err); }
 }
@@ -327,6 +410,20 @@ async function eliminarUsuario(req, res, next) {
     if (req.usuario.id === id) {
       return res.status(400).json({ error: true, mensaje: 'No puedes eliminar tu propia cuenta.' });
     }
+
+    // Fotografía completa ANTES del DELETE — es la cuenta en sí (quién
+    // podía ser qué), el cambio de permiso más sensible de la plataforma,
+    // y hoy no quedaba registro de su borrado en ningún lado.
+    const { rows: [previo] } = await pool.query(
+      'SELECT id, nombre_completo, correo, cargo, rol, id_dg, id_direccion_area, activo FROM usuarios WHERE id = $1', [id]
+    );
+    if (!previo) return res.status(404).json({ error: true, mensaje: 'Usuario no encontrado' });
+
+    await registrarAuditoria({
+      tabla: 'usuarios', registroId: id, campoModificado: 'fila',
+      valorAnterior: previo, operacion: 'DELETE', idUsuario: req.usuario?.id || null
+    });
+
     const { rows } = await pool.query(
       'DELETE FROM usuarios WHERE id = $1 RETURNING id, nombre_completo, correo',
       [id]
@@ -350,7 +447,9 @@ async function reenviarInvitacion(req, res, next) {
     );
     const baseUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
     const invite_link = `${baseUrl}/activar-cuenta?token=${token}`;
-    res.json({ datos: { ...u[0], token, invite_link }, mensaje: 'Invitación generada' });
+    const { asunto, texto } = correoTextos.invitacion({ nombre: u[0].nombre_completo, inviteLink: invite_link });
+    const resultadoCorreo = await enviarCorreo({ para: u[0].correo, asunto, texto });
+    res.json({ datos: { ...u[0], token, invite_link, correo_enviado: resultadoCorreo.enviado }, mensaje: 'Invitación generada' });
   } catch (err) { next(err); }
 }
 
@@ -637,46 +736,6 @@ async function eliminarPrograma(req, res, next) {
   } catch (err) { next(err); }
 }
 
-// ─── CONFIGURACIÓN DEL SISTEMA ─────────────────────────────────
-
-// GET /admin/config
-async function obtenerConfig(req, res, next) {
-  try {
-    const { rows } = await pool.query('SELECT clave, valor, descripcion FROM configuracion_sistema ORDER BY clave');
-    res.json({ datos: rows });
-  } catch (err) { next(err); }
-}
-
-// PUT /admin/config — { items: [{ clave, valor }] }
-async function actualizarConfig(req, res, next) {
-  try {
-    const { items } = req.body;
-    if (!Array.isArray(items)) return res.status(400).json({ error: true, mensaje: 'items debe ser un arreglo' });
-    for (const item of items) {
-      await pool.query(
-        `UPDATE configuracion_sistema SET valor=$1, updated_at=NOW(), updated_by=$2 WHERE clave=$3`,
-        [item.valor ?? null, req.usuario.id, item.clave]
-      );
-    }
-    res.json({ mensaje: 'Configuración actualizada' });
-  } catch (err) { next(err); }
-}
-
-// GET /admin/config/publico — sin autenticación, solo para el frontend al enviar emails
-async function obtenerConfigPublico(req, res, next) {
-  try {
-    const claves = [
-      'emailjs_service_id', 'emailjs_template_id', 'emailjs_public_key', 'emailjs_enabled',
-      'emailjs_asignacion_service_id', 'emailjs_asignacion_template_id', 'emailjs_asignacion_public_key',
-    ];
-    const { rows } = await pool.query(
-      'SELECT clave, valor FROM configuracion_sistema WHERE clave = ANY($1)', [claves]
-    );
-    const cfg = Object.fromEntries(rows.map(r => [r.clave, r.valor]));
-    res.json({ datos: cfg });
-  } catch (err) { next(err); }
-}
-
 // ─── Tokens de servicio para la API de indicadores ───────────────
 const apiTokensQueries = require('../db/queries/api-tokens.queries');
 
@@ -737,8 +796,4 @@ module.exports = {
   editarPrograma,
   cambiarActivoPrograma,
   eliminarPrograma,
-  // Config
-  obtenerConfig,
-  actualizarConfig,
-  obtenerConfigPublico,
 };

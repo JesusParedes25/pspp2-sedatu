@@ -2,9 +2,23 @@
  * ARCHIVO: actividad.queries.js
  * PROPÓSITO: Queries para el stream de actividad unificado de un nodo
  *            (etapa/acción/tarea) y sus descendientes.
+ *
+ * NOTA TÉCNICA: esto es comodidad de usuario, NO la bitácora de auditoría
+ * ─────────────────────────────────────────────────────────────────
+ * `actividad` (migración 039) alimenta la pestaña de Detalle de un nodo:
+ * comentarios, archivos, riesgos y cambios de estatus/avance/estatus-
+ * cualitativo, con fecha y autor, para que la persona vea "qué pasó aquí".
+ * NO es la bitácora oficial de cumplimiento (ver backend/src/utils/auditoria.js):
+ * solo guarda el valor nuevo, nunca el anterior, y se borra en cascada con
+ * el nodo/proyecto — lo contrario de un historial inalterable. Cualquier
+ * cambio que necesite trazabilidad ante un dictamen debe registrarse
+ * también (o únicamente) en `auditoria` vía registrarAuditoria(); seguir
+ * usando crearActividad() aquí para la UI es correcto y no sustituye eso.
+ * ─────────────────────────────────────────────────────────────────
  */
 const pool = require('../pool');
 const { idsDescendientes } = require('../../utils/descendientes-nodo');
+const { redactar } = require('../../utils/redaccion-contenido-trabajo');
 
 // Resuelve id_proyecto/id_etapa/id_accion/id_tarea a partir de tipo+id de nodo,
 // para poder insertar una fila de actividad con la atribución correcta.
@@ -35,7 +49,14 @@ async function resolverContextoNodo(tipoNodo, idNodo, client = pool) {
 // cambio_estatus/cambio_avance, y comentario/archivo/riesgo para tareas,
 // que nunca tuvieron soporte en el modelo viejo). Sin este merge, el stream
 // nuevo se veía "vacío" aunque el nodo ya tuviera historial real.
-async function obtenerActividadNodo(tipoNodo, idNodo, limite = 1000) {
+// `tieneParticipacion` (paso 14 DGTIC, default false — fallar cerrado):
+// sin ella se redacta `contenido` para 'comentario'/'riesgo', y además
+// `archivo_url`/`archivo_nombre` para 'archivo' (el nombre y la liga del
+// documento son la parte sensible, no solo que exista uno). 'miembro' y
+// los cambios de avance/estatus/estatus-cualitativo (tipo_evento crudo de
+// la tabla `actividad`) no se tocan: son seguimiento/gobierno del equipo,
+// no contenido de trabajo (ver docs/modelo-permisos.md 5.1).
+async function obtenerActividadNodo(tipoNodo, idNodo, limite = 1000, tieneParticipacion = false) {
   const { etapaIds, accionIds, tareaIds } = await idsDescendientes(tipoNodo, idNodo);
 
   const condicionesAct = [];
@@ -43,7 +64,7 @@ async function obtenerActividadNodo(tipoNodo, idNodo, limite = 1000) {
   let idx = 1;
   if (etapaIds.length) { condicionesAct.push(`id_etapa = ANY($${idx++})`); paramsAct.push(etapaIds); }
   if (accionIds.length) { condicionesAct.push(`id_accion = ANY($${idx++})`); paramsAct.push(accionIds); }
-  if (tareaIds.length) { condicionesAct.push(`id_tarea = ANY($${idx++})`); paramsAct.push(tareaIds); }
+  if (tareaIds.length) { condicionesAct.push(`id_tarea = ANY($${idx})`); paramsAct.push(tareaIds); }
 
   const promesas = [];
 
@@ -84,7 +105,7 @@ async function obtenerActividadNodo(tipoNodo, idNodo, limite = 1000) {
   const paramsEv = [];
   let idxEv = 1;
   if (etapaIds.length) { condicionesEv.push(`ev.id_etapa = ANY($${idxEv++})`); paramsEv.push(etapaIds); }
-  if (accionIds.length) { condicionesEv.push(`(ev.id_accion = ANY($${idxEv++}) OR ev.id_subaccion = ANY($${idxEv++}))`); paramsEv.push(accionIds, accionIds); }
+  if (accionIds.length) { condicionesEv.push(`(ev.id_accion = ANY($${idxEv++}) OR ev.id_subaccion = ANY($${idxEv}))`); paramsEv.push(accionIds, accionIds); }
   promesas.push(
     condicionesEv.length
       ? pool.query(`
@@ -151,7 +172,22 @@ async function obtenerActividadNodo(tipoNodo, idNodo, limite = 1000) {
   );
 
   const [nuevos, comentarios, evidencias, riesgos, miembros] = await Promise.all(promesas);
-  return [...nuevos, ...comentarios, ...evidencias, ...riesgos, ...miembros]
+  const combinado = [...nuevos, ...comentarios, ...evidencias, ...riesgos, ...miembros];
+  const redactado = combinado.map((row) => {
+    if (row.tipo_evento === 'comentario' || row.tipo_evento === 'riesgo') {
+      return { ...row, contenido: redactar(row.contenido, tieneParticipacion) };
+    }
+    if (row.tipo_evento === 'archivo') {
+      return {
+        ...row,
+        contenido: redactar(row.contenido, tieneParticipacion),
+        archivo_url: redactar(row.archivo_url, tieneParticipacion),
+        archivo_nombre: redactar(row.archivo_nombre, tieneParticipacion),
+      };
+    }
+    return row;
+  });
+  return redactado
     .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
     .slice(0, limite);
 }
@@ -167,4 +203,15 @@ async function crearActividad({ tipoNodo, idNodo, tipoEvento, idUsuario, conteni
   return rows[0];
 }
 
-module.exports = { resolverContextoNodo, obtenerActividadNodo, crearActividad };
+// Solo lo necesario para transmitir el adjunto de una entrada (ver
+// actividadController.ver/descargar). metadata va porque distingue una liga
+// externa (tipo_medio = 'link') de una clave del almacén.
+async function obtenerAdjuntoActividad(id) {
+  const { rows } = await pool.query(
+    'SELECT archivo_url, archivo_nombre, metadata FROM actividad WHERE id = $1',
+    [id]
+  );
+  return rows[0] || null;
+}
+
+module.exports = { resolverContextoNodo, obtenerActividadNodo, crearActividad, obtenerAdjuntoActividad };

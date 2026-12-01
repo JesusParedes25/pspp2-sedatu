@@ -4,21 +4,34 @@
  *            reportados desde las tarjetas expandibles) para cualquier nodo.
  *            Reusa el mismo cliente MinIO que evidencias.controller.js.
  */
+const fs = require('fs');
 const { v4: uuidv4 } = require('uuid');
-const { minioClient, BUCKET } = require('../utils/minio');
-const { setContentDisposition } = require('../utils/contentDisposition');
+const { almacen } = require('../utils/minio');
+const { transmitirObjeto } = require('../utils/transmitirObjeto');
+const { limpiarArchivoTemporal } = require('../middleware/subidaArchivo.middleware');
 const actividadQueries = require('../db/queries/actividad.queries');
+const { puedeVerContenidoNodo } = require('../utils/autorizacion');
 
 const TIPOS_NODO = ['etapa', 'accion', 'tarea'];
 
 // GET /actividad/:tipo_nodo/:id_nodo
+//
+// Este endpoint mezcla avance/estatus (seguimiento, abierto a cualquier
+// interno — exigirVisibilidadNodoEnParams en la ruta, sin cambios) con
+// comentarios/archivos/riesgos (contenido de trabajo). No se puede
+// bloquear entero sin ocultar también los cambios de avance legítimos de
+// quien no participa, así que, igual que los seis endpoints agregados de
+// proyecto, aquí se redacta en vez de bloquear (paso 14 DGTIC):
+// participación resuelta UNA sola vez y pasada como un solo booleano a
+// obtenerActividadNodo, que decide qué campo redactar por tipo_evento.
 async function obtenerPorNodo(req, res, next) {
   try {
     const { tipo_nodo, id_nodo } = req.params;
     if (!TIPOS_NODO.includes(tipo_nodo)) {
       return res.status(400).json({ error: true, mensaje: 'tipo_nodo inválido' });
     }
-    const datos = await actividadQueries.obtenerActividadNodo(tipo_nodo, id_nodo);
+    const tieneParticipacion = await puedeVerContenidoNodo({ usuario: req.usuario, tipoNodo: tipo_nodo, idNodo: id_nodo });
+    const datos = await actividadQueries.obtenerActividadNodo(tipo_nodo, id_nodo, 1000, tieneParticipacion);
     res.json({ datos, mensaje: 'Actividad obtenida' });
   } catch (err) { next(err); }
 }
@@ -56,7 +69,7 @@ async function crear(req, res, next) {
         const archivo = req.file;
         const nombreUnico = `${uuidv4()}_${archivo.originalname}`;
         const rutaMinio = `actividad/${tipo_nodo}/${id_nodo}/${nombreUnico}`;
-        await minioClient.putObject(BUCKET, rutaMinio, archivo.buffer, archivo.size, { 'Content-Type': archivo.mimetype });
+        await almacen.putObject(rutaMinio, fs.createReadStream(archivo.path), archivo.size, { 'Content-Type': archivo.mimetype });
         archivoUrl = rutaMinio;
         archivoNombre = archivo.originalname;
       }
@@ -68,20 +81,38 @@ async function crear(req, res, next) {
       archivoUrl, archivoNombre, metadata,
     });
     res.status(201).json({ datos: entrada, mensaje: 'Actividad registrada' });
-  } catch (err) { next(err); }
+  } catch (err) { next(err); } finally {
+    await limpiarArchivoTemporal(req);
+  }
 }
 
-// GET /actividad/:id/descargar — stream del archivo adjunto de una entrada
-async function descargar(req, res, next) {
-  try {
-    const actividadQ = require('../db/pool');
-    const { rows } = await actividadQ.query('SELECT archivo_url, archivo_nombre FROM actividad WHERE id = $1', [req.params.id]);
-    const fila = rows[0];
-    if (!fila?.archivo_url) return res.status(404).json({ error: true, mensaje: 'Archivo no encontrado' });
-    setContentDisposition(res, fila.archivo_nombre || 'archivo');
-    const stream = await minioClient.getObject(BUCKET, fila.archivo_url);
-    stream.pipe(res);
-  } catch (err) { next(err); }
+// GET /actividad/:id/ver       : vista previa del adjunto (inline)
+// GET /actividad/:id/descargar : descarga del adjunto (attachment)
+// La participación ya la validó exigirParticipacionActividadPorId() en
+// la ruta (paso 14 DGTIC — contenido de trabajo, no visibilidad).
+// Antes solo existía /descargar, siempre como attachment y sin
+// Content-Type, así que la vista previa de un PDF adjunto a una tarea
+// descargaba el archivo en vez de mostrarlo.
+function transmitirAdjunto(disposicion) {
+  return async function (req, res, next) {
+    try {
+      const fila = await actividadQueries.obtenerAdjuntoActividad(req.params.id);
+      if (!fila?.archivo_url) return res.status(404).json({ error: true, mensaje: 'Archivo no encontrado', codigo: 'NO_ENCONTRADO' });
+
+      // Liga externa (metadata.tipo_medio = 'link'): archivo_url es la URL,
+      // no una clave del almacén.
+      if (fila.metadata?.tipo_medio === 'link') return res.redirect(fila.archivo_url);
+
+      return await transmitirObjeto(req, res, next, {
+        clave: fila.archivo_url,
+        nombre: fila.archivo_nombre || 'archivo',
+        disposicion,
+      });
+    } catch (err) { return next(err); }
+  };
 }
 
-module.exports = { obtenerPorNodo, crear, descargar };
+const ver = transmitirAdjunto('inline');
+const descargar = transmitirAdjunto('attachment');
+
+module.exports = { obtenerPorNodo, crear, ver, descargar };

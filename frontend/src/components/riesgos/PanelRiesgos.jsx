@@ -3,7 +3,7 @@
  * PROPÓSITO: Panel reutilizable que lista riesgos de cualquier entidad
  *            con botón para crear nuevos y editar existentes.
  *
- * MINI-CLASE: Panel polimórfico de riesgos
+ * NOTA TÉCNICA: Panel polimórfico de riesgos
  * ─────────────────────────────────────────────────────────────────
  * Recibe entidadTipo + entidadId y carga los riesgos correspondientes
  * usando el endpoint correcto según el nivel jerárquico. Muestra
@@ -12,7 +12,7 @@
  * ─────────────────────────────────────────────────────────────────
  */
 import { useState, useEffect, useCallback } from 'react';
-import { Plus, Shield, AlertTriangle } from 'lucide-react';
+import { Shield, Plus } from 'lucide-react';
 import RiesgoCard from './RiesgoCard';
 import ModalRiesgo from './ModalRiesgo';
 import * as riesgosApi from '../../api/riesgos';
@@ -32,7 +32,7 @@ const CARGADORES = {
  * @param {boolean} soloLectura  - Deshabilita crear/editar/eliminar
  * @param {boolean} compacto     - Usa RiesgoCard en modo compacto
  */
-export default function PanelRiesgos({ entidadTipo, entidadId, soloLectura = false, compacto = false, onStatsChange }) {
+export default function PanelRiesgos({ entidadTipo, entidadId, proyectoId, soloLectura = false, compacto = false, onStatsChange }) {
   const { mostrarToast } = useUI();
   const [riesgos, setRiesgos] = useState([]);
   const [cargando, setCargando] = useState(false);
@@ -156,6 +156,7 @@ export default function PanelRiesgos({ entidadTipo, entidadId, soloLectura = fal
           riesgo={modal !== 'crear' ? modal : null}
           entidadTipo={entidadTipo}
           entidadId={entidadId}
+          proyectoId={proyectoId}
           onGuardar={handleGuardar}
           onCerrar={() => setModal(null)}
         />

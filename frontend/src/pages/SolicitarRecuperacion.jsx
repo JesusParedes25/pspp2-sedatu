@@ -6,28 +6,8 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Mail, Loader2, CheckCircle2 } from 'lucide-react';
-import emailjs from '@emailjs/browser';
 import * as authApi from '../api/auth';
-
-// Envía el correo de recuperación vía EmailJS — mismo patrón que
-// enviarCorreoInvitacion en AdminCatalogos.jsx, pero usando la config
-// pública alcanzable sin sesión (GET /auth/config-correo).
-async function enviarCorreoRecuperacion(nombre, correo, resetLink) {
-  try {
-    const json = await authApi.obtenerConfigCorreoPublico();
-    const cfg = json.datos || {};
-    if (cfg.emailjs_enabled !== 'true') return;
-    const { emailjs_service_id: svcId, emailjs_template_id: tplId, emailjs_public_key: pubKey } = cfg;
-    if (!svcId || !tplId || !pubKey) return;
-    await emailjs.send(svcId, tplId, {
-      to_name: nombre,
-      to_email: correo,
-      invite_link: resetLink,
-    }, pubKey);
-  } catch (err) {
-    console.error('Error enviando correo de recuperación:', err);
-  }
-}
+import { mensajeDeError } from '../api/transferencias';
 
 export default function SolicitarRecuperacion() {
   const [correo, setCorreo] = useState('');
@@ -40,13 +20,10 @@ export default function SolicitarRecuperacion() {
     setError('');
     setCargando(true);
     try {
-      const res = await authApi.solicitarRecuperacion(correo);
-      if (res.enviar) {
-        await enviarCorreoRecuperacion(res.nombre, res.correo, res.reset_link);
-      }
+      await authApi.solicitarRecuperacion(correo);
       setEnviado(true);
     } catch (err) {
-      setError(err.response?.data?.mensaje || 'Ocurrió un error. Intenta de nuevo.');
+      setError(mensajeDeError(err, 'Ocurrió un error. Intenta de nuevo.'));
     } finally {
       setCargando(false);
     }
@@ -85,7 +62,7 @@ export default function SolicitarRecuperacion() {
         <div className="relative" style={{ borderTop: '1px solid rgba(255,255,255,0.15)', paddingTop: '1.5rem' }}>
           <p className="text-xs leading-relaxed" style={{ color: 'rgba(255,255,255,0.45)' }}>
             Secretaría de Desarrollo Agrario,<br />
-            Territorial y Urbano — SEDATU<br />
+            Territorial y Urbano (SEDATU)<br />
             Sistema de uso interno exclusivo.
           </p>
         </div>

@@ -5,7 +5,9 @@
  */
 const pool = require('../pool');
 const { condicionRiesgoDeProyecto } = require('../../utils/condicion-riesgo');
+const { condicionAccionesPorCompletar } = require('../../utils/condicion-actividades-por-completar');
 const { calcularAvancePorcentaje } = require('../../utils/indicador-calculo');
+const { redactar } = require('../../utils/redaccion-contenido-trabajo');
 
 /**
  * Obtiene los proyectos del usuario (donde es miembro o creador).
@@ -22,7 +24,7 @@ async function obtenerProyectosUsuario(proyectoIds) {
       p.id, p.nombre, p.estado, p.tipo, p.porcentaje_calculado, p.imagen_url,
       p.fecha_inicio, p.fecha_limite, p.es_prioritario,
       dg.siglas AS dg_siglas, dg.nombre AS dg_nombre,
-      (SELECT COUNT(*) FROM acciones a WHERE a.id_proyecto = p.id AND a.id_accion_padre IS NULL AND a.estado NOT IN ('Completada','Cancelada'))::int AS acciones_pendientes,
+      ${condicionAccionesPorCompletar('p.id')} AS acciones_pendientes,
       (SELECT COUNT(*) FROM riesgos r WHERE ${condicionRiesgoDeProyecto('p.id')} AND r.estado IN ('Abierto','En_mitigacion'))::int AS riesgos_activos
     FROM proyectos p
     LEFT JOIN direcciones_generales dg ON dg.id = p.id_dg_lider
@@ -89,7 +91,13 @@ async function obtenerPorVencer(proyectoIds) {
 /**
  * Riesgos abiertos del usuario, agrupados por proyecto.
  */
-async function obtenerRiesgosAbiertos(proyectoIds) {
+// `tieneParticipacion` (paso 14 DGTIC, default false): sin ella se
+// redacta `titulo` (la sustancia del riesgo) — nivel/estado/ubicación se
+// quedan, son seguimiento. Ningún llamador la pasa hoy (este dashboard
+// mezcla proyectos de distintas DG en una sola llamada, sin una
+// participación única que aplicarles a todos) — queda siempre redactado,
+// del lado seguro, en vez de evaluar participación por fila.
+async function obtenerRiesgosAbiertos(proyectoIds, tieneParticipacion = false) {
   if (!proyectoIds || proyectoIds.length === 0) return [];
   const { rows } = await pool.query(`
     SELECT
@@ -145,7 +153,7 @@ async function obtenerRiesgosAbiertos(proyectoIds) {
     ORDER BY nivel, created_at DESC
     LIMIT 15
   `, [proyectoIds]);
-  return rows;
+  return rows.map((row) => ({ ...row, titulo: redactar(row.titulo, tieneParticipacion) }));
 }
 
 /**
@@ -175,15 +183,32 @@ async function obtenerIndicadoresAgregados(proyectoIds) {
   if (!proyectoIds || proyectoIds.length === 0) return [];
   const { rows } = await pool.query(`
     SELECT
-      i.id, i.nombre, i.tipo, i.unidad, i.unidad_personalizada, i.id_catalogo,
-      i.meta_global, i.valor_actual, i.modo_calculo, i.composicion,
+      i.id,
+      -- Bloque 7.5 del rediseño de Indicadores: cuando el indicador viene
+      -- del catálogo, su nombre/tipo/unidad son los del catálogo, EN
+      -- VIVO — no la copia que se guardó en indicadores al vincularlo.
+      -- Antes solo la API externa (/publico/indicadores) leía el
+      -- catálogo directo; estas pantallas internas seguían mostrando la
+      -- copia congelada, así que editar el catálogo parecía no surtir
+      -- efecto aquí aunque el consumidor externo ya lo veía. Los
+      -- indicadores propios (id_catalogo NULL) no tienen de dónde leer
+      -- distinto, así que COALESCE cae de vuelta a su propia columna.
+      COALESCE(c.nombre, i.nombre) AS nombre,
+      COALESCE(c.tipo, i.tipo) AS tipo,
+      COALESCE(c.unidad, i.unidad) AS unidad,
+      COALESCE(c.unidad_personalizada, i.unidad_personalizada) AS unidad_personalizada,
+      COALESCE(c.etiqueta_unidad, i.etiqueta_unidad) AS etiqueta_unidad,
+      i.id_catalogo,
+      i.meta_global, i.valor_actual, i.composicion,
       i.temporalidad, i.anio_inicio, i.anio_fin,
       p.id AS proyecto_id, p.nombre AS proyecto_nombre,
       dg.siglas AS dg_siglas,
       COALESCE(ma.metas_anuales, '[]'::json) AS metas_anuales,
-      COALESCE(cat.categorias, '[]'::json) AS categorias
+      COALESCE(cat.categorias, '[]'::json) AS categorias,
+      mov.fecha_ultimo_movimiento
     FROM indicadores i
     JOIN proyectos p ON p.id = i.id_proyecto AND p.deleted_at IS NULL AND p.estado != 'Cancelada'
+    LEFT JOIN catalogo_indicadores c ON c.id = i.id_catalogo
     LEFT JOIN direcciones_generales dg ON dg.id = p.id_dg_lider
     LEFT JOIN LATERAL (
       SELECT json_agg(json_build_object(
@@ -197,8 +222,15 @@ async function obtenerIndicadoresAgregados(proyectoIds) {
       ) ORDER BY orden, created_at) AS categorias
       FROM indicador_categorias WHERE id_indicador = i.id
     ) cat ON true
+    -- Fecha del movimiento no anulado más reciente — "Mis indicadores"
+    -- (Bloque 5 del encargo) la muestra en cada tarjeta; Tablero/Cartera/
+    -- Panorama simplemente no la piden.
+    LEFT JOIN LATERAL (
+      SELECT MAX(fecha) AS fecha_ultimo_movimiento
+      FROM indicador_movimientos WHERE id_indicador = i.id AND anulado_en IS NULL
+    ) mov ON true
     WHERE i.activo = true AND i.id_proyecto = ANY($1)
-    ORDER BY i.tipo, p.nombre, i.nombre
+    ORDER BY tipo, p.nombre, nombre
   `, [proyectoIds]);
 
   return rows.map(r => ({
@@ -219,7 +251,15 @@ async function obtenerIndicadoresAgregados(proyectoIds) {
 // dentro de su jerarquía. Cada LEFT JOIN solo puede coincidir para el
 // entidad_tipo que le corresponde, así que en cualquier fila a lo más una
 // rama de cada nivel tiene datos; el resto queda NULL.
-async function obtenerActividadReciente(proyectoIds) {
+// `tieneParticipacion` (paso 14 DGTIC, default false): sin ella se
+// redacta `descripcion` solo para tipo 'comentario' (el único tipo de
+// actividad_log con texto libre sensible — 'evidencia' aquí solo guarda
+// un rótulo genérico, nunca el nombre del archivo, ver actividad-log.js).
+// Los llamadores de un solo proyecto (proyectos.controller.js::actividadReciente,
+// panorama.controller.js::obtenerPanoramaRapido) la pasan ya resuelta;
+// GET /inicio (inicio.controller.js) mezcla proyectos de varias DG en una
+// sola llamada y no la pasa — queda siempre redactado ahí, del lado seguro.
+async function obtenerActividadReciente(proyectoIds, tieneParticipacion = false) {
   if (!proyectoIds || proyectoIds.length === 0) return [];
   const { rows } = await pool.query(`
     SELECT
@@ -264,7 +304,11 @@ async function obtenerActividadReciente(proyectoIds) {
     ORDER BY al.created_at DESC
     LIMIT 50
   `, [proyectoIds]);
-  return rows;
+  return rows.map((row) => (
+    row.tipo === 'comentario'
+      ? { ...row, descripcion: redactar(row.descripcion, tieneParticipacion) }
+      : row
+  ));
 }
 
 // Estatus cualitativo — la nota corta de texto libre por nodo
@@ -289,7 +333,7 @@ async function obtenerEstatusCualitativo(proyectoIds) {
       JOIN proyectos p ON p.id = e.id_proyecto AND p.deleted_at IS NULL
       LEFT JOIN direcciones_generales dg ON dg.id = p.id_dg_lider
      WHERE e.id_proyecto = ANY($1::uuid[])
-       AND e.estatus_cualitativo IS NOT NULL AND e.estatus_cualitativo <> \'\'
+       AND e.estatus_cualitativo IS NOT NULL AND e.estatus_cualitativo <> ''
 
     UNION ALL
 
@@ -304,7 +348,7 @@ async function obtenerEstatusCualitativo(proyectoIds) {
       LEFT JOIN acciones padre ON padre.id = a.id_accion_padre
       LEFT JOIN direcciones_generales dg ON dg.id = p.id_dg_lider
      WHERE a.id_proyecto = ANY($1::uuid[])
-       AND a.estatus_cualitativo IS NOT NULL AND a.estatus_cualitativo <> \'\'
+       AND a.estatus_cualitativo IS NOT NULL AND a.estatus_cualitativo <> ''
 
     UNION ALL
 
@@ -319,12 +363,67 @@ async function obtenerEstatusCualitativo(proyectoIds) {
       LEFT JOIN etapas et ON et.id = a.id_etapa
       LEFT JOIN direcciones_generales dg ON dg.id = p.id_dg_lider
      WHERE a.id_proyecto = ANY($1::uuid[])
-       AND t.estatus_cualitativo IS NOT NULL AND t.estatus_cualitativo <> \'\'
+       AND t.estatus_cualitativo IS NOT NULL AND t.estatus_cualitativo <> ''
 
      ORDER BY estatus_cualitativo_fecha DESC NULLS LAST
      LIMIT 20
   `, [proyectoIds]);
   return rows;
+}
+
+/**
+ * Cuántos proyectos activos existen en total — la visibilidad de
+ * Seguimiento de proyectos es total para cualquier rol (ver
+ * proyectos.controller.js::listar), así que este conteo no se filtra
+ * por alcance de usuario, a diferencia del resto de las funciones de
+ * este archivo.
+ */
+async function contarProyectosVisibles() {
+  const { rows } = await pool.query(
+    "SELECT COUNT(*)::int AS total FROM proyectos WHERE deleted_at IS NULL AND estado != 'Cancelada'"
+  );
+  return rows[0].total;
+}
+
+/**
+ * Cuántos indicadores activos hay en los proyectos del alcance del
+ * usuario — mismo conjunto de proyectos que ya usa "Mis indicadores"
+ * (listarMios), pero solo el conteo: evita traer metas_anuales/
+ * categorias de cada indicador (obtenerIndicadoresAgregados) cuando
+ * la tarjeta de Inicio solo necesita el número.
+ */
+async function contarIndicadoresVisibles(proyectoIds) {
+  if (!proyectoIds || proyectoIds.length === 0) return 0;
+  const { rows } = await pool.query(
+    `SELECT COUNT(*)::int AS total
+       FROM indicadores i
+       JOIN proyectos p ON p.id = i.id_proyecto AND p.deleted_at IS NULL AND p.estado != 'Cancelada'
+      WHERE i.activo = true AND i.id_proyecto = ANY($1)`,
+    [proyectoIds]
+  );
+  return rows[0].total;
+}
+
+/**
+ * Cuántos proyectos del alcance del usuario entrarían en la lista "Mis
+ * proyectos" del Tablero — MISMO WHERE que obtenerProyectosUsuario de
+ * aquí arriba (deleted_at IS NULL, estado != 'Cancelada'), para que la
+ * tarjeta de Inicio nunca cuente un proyecto Cancelado que
+ * obtenerProyectosUsuario ya excluye (alcanceProyectosUsuario, para
+ * roles sin el bono de DG, no filtra por estado — ver
+ * utils/alcanceProyectos.js). A propósito SIN el LIMIT 50 de esa
+ * función: ese límite es para la grilla de tarjetas, no para el
+ * conteo real de a cuántos proyectos sigue la persona.
+ */
+async function contarProyectosUsuario(proyectoIds) {
+  if (!proyectoIds || proyectoIds.length === 0) return 0;
+  const { rows } = await pool.query(
+    `SELECT COUNT(*)::int AS total
+       FROM proyectos p
+      WHERE p.deleted_at IS NULL AND p.estado != 'Cancelada' AND p.id = ANY($1)`,
+    [proyectoIds]
+  );
+  return rows[0].total;
 }
 
 module.exports = {
@@ -335,5 +434,8 @@ module.exports = {
   obtenerMapaIncidencia,
   obtenerIndicadoresAgregados,
   obtenerActividadReciente,
-  obtenerEstatusCualitativo
+  obtenerEstatusCualitativo,
+  contarProyectosVisibles,
+  contarProyectosUsuario,
+  contarIndicadoresVisibles,
 };

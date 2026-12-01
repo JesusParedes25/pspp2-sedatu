@@ -2,7 +2,7 @@
  * ARCHIVO: proyectos.stats.queries.js
  * PROPÓSITO: Queries de estadísticas/métricas para el resumen del proyecto.
  *
- * MINI-CLASE: Estadísticas agregadas del proyecto
+ * NOTA TÉCNICA: Estadísticas agregadas del proyecto
  * ─────────────────────────────────────────────────────────────────
  * Estas queries calculan métricas en la BD (no en JS) usando COUNT
  * con GROUP BY para eficiencia. Se usan en el endpoint de resumen
@@ -12,6 +12,7 @@
 const pool = require('../pool');
 const { condicionRiesgoDeProyecto } = require('../../utils/condicion-riesgo');
 const { calcularAvancePorcentaje } = require('../../utils/indicador-calculo');
+const { redactar } = require('../../utils/redaccion-contenido-trabajo');
 
 /**
  * Obtiene conteo de acciones por estado para un proyecto.
@@ -87,8 +88,15 @@ async function contarRiesgosActivos(proyectoId) {
  * - Últimos comentarios en entidades del proyecto
  * - Últimas evidencias subidas
  * Devuelve los 10 eventos más recientes combinados.
+ *
+ * `tieneParticipacion` (paso 14 DGTIC, default false — fallar cerrado
+ * para cualquier llamador que no lo pase explícitamente): sin ella se
+ * redacta `descripcion` en las filas 'comentario' (el texto del
+ * comentario) y 'evidencia' (el nombre del archivo) — son contenido de
+ * trabajo. 'indicador' no se toca: su descripcion es un rótulo de
+ * seguimiento ("Indicador "X" actualizado"), no contenido de trabajo.
  */
-async function obtenerActividadReciente(proyectoId) {
+async function obtenerActividadReciente(proyectoId, tieneParticipacion = false) {
   const resultado = await pool.query(`
     (
       SELECT
@@ -142,7 +150,7 @@ async function obtenerActividadReciente(proyectoId) {
       -- (migración 031), a diferencia de comentarios/evidencias arriba
       -- que se leen directo de su tabla legacy. Se usa "titulo" como
       -- descripción porque ya trae el resumen legible del evento
-      -- ("Indicador \"X\" actualizado"); "descripcion" queda vacío en
+      -- ("Indicador "X" actualizado"); "descripcion" queda vacío en
       -- la mayoría de estos eventos.
       SELECT
         'indicador' AS tipo,
@@ -162,7 +170,11 @@ async function obtenerActividadReciente(proyectoId) {
     ORDER BY created_at DESC
     LIMIT 10
   `, [proyectoId]);
-  return resultado.rows;
+  return resultado.rows.map((row) => (
+    row.tipo === 'comentario' || row.tipo === 'evidencia'
+      ? { ...row, descripcion: redactar(row.descripcion, tieneParticipacion) }
+      : row
+  ));
 }
 
 /**
@@ -343,8 +355,14 @@ async function obtenerIndicadoresConProgreso(proyectoId) {
 
 /**
  * Obtiene detalle de riesgos activos del proyecto.
+ *
+ * `tieneParticipacion` (paso 14 DGTIC, default false): sin ella se
+ * redactan `titulo` y `descripcion` (la sustancia del riesgo — "el
+ * reconocimiento de que algo va mal" es contenido de trabajo); `nivel`,
+ * `estado` y `etiqueta` (dónde está, qué tan grave) se quedan, son
+ * seguimiento — que haya un riesgo activo y su gravedad no se oculta.
  */
-async function obtenerRiesgosDetalle(proyectoId) {
+async function obtenerRiesgosDetalle(proyectoId, tieneParticipacion = false) {
   const resultado = await pool.query(`
     SELECT
       r.id,
@@ -377,7 +395,11 @@ async function obtenerRiesgosDetalle(proyectoId) {
       r.created_at DESC
     LIMIT 15
   `, [proyectoId]);
-  return resultado.rows;
+  return resultado.rows.map((row) => ({
+    ...row,
+    titulo: redactar(row.titulo, tieneParticipacion),
+    descripcion: redactar(row.descripcion, tieneParticipacion),
+  }));
 }
 
 /**
@@ -443,11 +465,11 @@ async function contarNodosVencidos(proyectoId) {
     SELECT
       COUNT(*) FILTER (WHERE
         CASE WHEN semaforo_override AND semaforo IS NOT NULL THEN semaforo = 'rojo'
+        -- 'Bloqueada' ya no tiene una regla propia en calcularSemaforo
+        -- (avance-semaforo.js) — vencido es, para cualquier estado no
+        -- terminal, exactamente "la fecha ya pasó", nada más.
         ELSE estado NOT IN ('Completada', 'Cancelada')
-          AND (
-            COALESCE(fecha_limite, fecha_fin) < CURRENT_DATE
-            OR (estado = 'Bloqueada' AND COALESCE(fecha_limite, fecha_fin) < CURRENT_DATE + INTERVAL '3 days')
-          )
+          AND COALESCE(fecha_limite, fecha_fin) < CURRENT_DATE
         END
       )::int AS vencidos,
       COUNT(*) FILTER (WHERE
@@ -462,14 +484,30 @@ async function contarNodosVencidos(proyectoId) {
 }
 
 /**
- * Cuenta indicadores activos del proyecto.
+ * Resumen de indicadores del proyecto para la Portada: total activos,
+ * cuántos no tienen meta definida (meta_global NULL — no pueden reportar
+ * porcentaje de avance), y la fecha del movimiento más reciente entre
+ * todos ellos. Antes esta función solo devolvía el total (un número) —
+ * se renombró en vez de ampliar su forma bajo el mismo nombre, para que
+ * cambiar qué devuelve no quede silencioso (ver la ficha "Indicadores"
+ * nueva en PortadaProyecto.jsx, que necesita los 3 datos).
  */
-async function contarIndicadoresProyecto(proyectoId) {
-  const resultado = await pool.query(
-    'SELECT COUNT(*)::int AS total FROM indicadores WHERE id_proyecto = $1 AND activo = true',
-    [proyectoId]
-  );
-  return resultado.rows[0]?.total || 0;
+async function obtenerResumenIndicadoresProyecto(proyectoId) {
+  const { rows: [conteo] } = await pool.query(`
+    SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE meta_global IS NULL)::int AS sin_meta
+    FROM indicadores WHERE id_proyecto = $1 AND activo = true
+  `, [proyectoId]);
+  const { rows: [movimiento] } = await pool.query(`
+    SELECT MAX(m.fecha) AS fecha
+    FROM indicador_movimientos m
+    JOIN indicadores i ON i.id = m.id_indicador
+    WHERE i.id_proyecto = $1 AND m.anulado_en IS NULL
+  `, [proyectoId]);
+  return {
+    total: conteo?.total || 0,
+    sin_meta: conteo?.sin_meta || 0,
+    ultimo_movimiento: movimiento?.fecha || null,
+  };
 }
 
 /**
@@ -503,6 +541,54 @@ async function contarParticipantesProyecto(proyectoId) {
   return resultado.rows[0]?.total || 0;
 }
 
+/**
+ * Etapas/acciones/tareas del proyecto que el Cronograma (GanttCronograma.jsx)
+ * no puede dibujar como barra por falta de fecha — bloque 3.2 ("que la
+ * fecha se vea como lo que es"): el hueco se convierte en un aviso
+ * accionable en vez de desaparecer en silencio.
+ *
+ * Mismo criterio de "fecha efectiva" que ya usa el Cronograma (ver
+ * acciones.queries.js::obtenerAccionesPorEtapa) para que el número
+ * coincida exactamente con lo que de verdad queda fuera de la gráfica:
+ *   - Etapa: sus columnas fecha_inicio/fecha_fin (derivadas de sus
+ *     acciones, ver etapas.queries.js) — el Cronograma las lee crudas.
+ *   - Acción (incluye subacción, misma tabla): fecha_inicio_efectiva
+ *     (propia o heredada de sus tareas) y fecha_fin_efectiva (fecha_limite
+ *     → fecha_fin → heredada de tareas).
+ *   - Tarea: su propia fecha_inicio y fecha_limite — no tiene de dónde
+ *     heredar.
+ */
+async function obtenerActividadesSinFecha(proyectoId) {
+  const resultado = await pool.query(`
+    SELECT e.id, e.nombre, 'etapa' AS tipo, NULL::text AS contexto
+    FROM etapas e
+    WHERE e.id_proyecto = $1 AND (e.fecha_inicio IS NULL OR e.fecha_fin IS NULL)
+
+    UNION ALL
+
+    SELECT a.id, a.nombre, 'accion' AS tipo, COALESCE(et.nombre, ap.nombre) AS contexto
+    FROM acciones a
+    LEFT JOIN etapas et ON et.id = a.id_etapa
+    LEFT JOIN acciones ap ON ap.id = a.id_accion_padre
+    WHERE a.id_proyecto = $1
+      AND (
+        COALESCE(a.fecha_inicio, (SELECT MIN(t.fecha_inicio) FROM tareas t WHERE t.id_accion = a.id AND t.estado != 'Cancelada')) IS NULL
+        OR COALESCE(a.fecha_limite, a.fecha_fin, (SELECT MAX(t.fecha_limite) FROM tareas t WHERE t.id_accion = a.id AND t.estado != 'Cancelada')) IS NULL
+      )
+
+    UNION ALL
+
+    SELECT t.id, t.nombre, 'tarea' AS tipo, a2.nombre AS contexto
+    FROM tareas t
+    JOIN acciones a2 ON a2.id = t.id_accion
+    WHERE a2.id_proyecto = $1
+      AND (t.fecha_inicio IS NULL OR t.fecha_limite IS NULL)
+
+    ORDER BY tipo, nombre
+  `, [proyectoId]);
+  return resultado.rows;
+}
+
 module.exports = {
   contarAccionesPorEstado,
   contarEvidenciasProyecto,
@@ -515,6 +601,7 @@ module.exports = {
   obtenerIndicadoresConProgreso,
   contarEtapasProyecto,
   contarNodosVencidos,
-  contarIndicadoresProyecto,
+  obtenerResumenIndicadoresProyecto,
   contarParticipantesProyecto,
+  obtenerActividadesSinFecha,
 };

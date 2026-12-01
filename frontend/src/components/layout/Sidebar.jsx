@@ -2,7 +2,7 @@
  * ARCHIVO: Sidebar.jsx
  * PROPÓSITO: Barra lateral de navegación con menú principal de PSPP.
  *
- * MINI-CLASE: Navegación con NavLink de React Router, y subsecciones
+ * NOTA TÉCNICA: Navegación con NavLink de React Router, y subsecciones
  * ─────────────────────────────────────────────────────────────────
  * NavLink es como Link pero con awareness de la ruta activa: agrega
  * automáticamente una clase CSS cuando la URL coincide con su "to".
@@ -34,13 +34,12 @@ import { useState, useEffect } from 'react';
 import { NavLink, Link, useLocation } from 'react-router-dom';
 import { useUI } from '../../context/UIContext';
 import { useAuth } from '../../context/AuthContext';
-import { useMisPendientes } from '../../hooks/useMisPendientes';
 import { usePermisosGlobales } from '../../hooks/usePermisos';
 import {
-  LayoutDashboard, FolderKanban, Bell, PlusCircle, ChevronLeft, ChevronRight,
+  Home, LayoutDashboard, FolderKanban, Bell, PlusCircle, ChevronLeft, ChevronRight,
   ChevronDown, LogOut, FileText, Map, Shield, ListChecks, ListTodo, CalendarDays,
   List, Briefcase, Inbox, History, Users, Building2, Landmark, BarChart3, KeyRound,
-  Trash2, Settings,
+  Trash2, BookOpen, ArrowRightLeft,
 } from 'lucide-react';
 
 // Definición de items del menú principal.
@@ -54,16 +53,17 @@ import {
 // default interno) — Notificaciones no lo usa porque su default es
 // dinámico (depende de si hay pendientes), no fijo.
 const menuItems = [
-  { to: '/', icono: LayoutDashboard, etiqueta: 'Tablero', end: true },
+  { to: '/', icono: Home, etiqueta: 'Inicio', end: true },
+  { to: '/tablero', icono: LayoutDashboard, etiqueta: 'Tablero General' },
   {
     id: 'actividades', base: '/mis-actividades', icono: ListChecks, etiqueta: 'Mis actividades',
     children: [
-      { to: '/mis-actividades?tab=pendientes', param: 'pendientes', etiqueta: 'Pendientes', icono: ListTodo, default: true },
+      { to: '/mis-actividades?tab=pendientes', param: 'pendientes', etiqueta: 'Lista', icono: ListTodo, default: true },
       { to: '/mis-actividades?tab=agenda', param: 'agenda', etiqueta: 'Agenda', icono: CalendarDays },
     ],
   },
   {
-    id: 'proyectos', base: '/proyectos', icono: FolderKanban, etiqueta: 'Proyectos',
+    id: 'proyectos', base: '/proyectos', icono: FolderKanban, etiqueta: 'Seguimiento de proyectos',
     children: [
       { to: '/proyectos?vista=todos', param: 'todos', paramKey: 'vista', etiqueta: 'Todos los proyectos', icono: List },
       { to: '/proyectos?vista=agrupado', param: 'agrupado', paramKey: 'vista', etiqueta: 'Carteras de proyectos', icono: Briefcase, default: true },
@@ -104,9 +104,13 @@ const menuItems = [
         ],
       },
       {
+        titulo: 'Proyectos', children: [
+          { to: '/admin/catalogos?tab=transferencia', param: 'transferencia', etiqueta: 'Transferir administración', icono: ArrowRightLeft },
+        ],
+      },
+      {
         titulo: 'Sistema', children: [
           { to: '/admin/catalogos?tab=papelera', param: 'papelera', etiqueta: 'Papelera', icono: Trash2 },
-          { to: '/admin/catalogos?tab=config', param: 'config', etiqueta: 'Configuración', icono: Settings },
         ],
       },
     ],
@@ -134,14 +138,13 @@ function childActivo(child, pathname, searchParams, base) {
   return pathname === base && !!child.default;
 }
 
-export default function Sidebar({ pendientesNotificaciones = 0 }) {
+export default function Sidebar({ pendientesNotificaciones = 0, pendientesActividades = 0 }) {
   const { sidebarAbierto, toggleSidebar } = useUI();
   const { usuario, logout } = useAuth();
   const { puedeCrearProyecto } = usePermisosGlobales();
-  const { vencidas } = useMisPendientes();
   const location = useLocation();
   const searchParams = new URLSearchParams(location.search);
-  const BADGES = { actividades: vencidas, notificaciones: pendientesNotificaciones };
+  const BADGES = { actividades: pendientesActividades, notificaciones: pendientesNotificaciones };
 
   const itemsVisibles = menuItems
     .filter(item => {
@@ -288,6 +291,27 @@ export default function Sidebar({ pendientesNotificaciones = 0 }) {
           );
         })}
       </nav>
+
+      {/* "Guía de uso" — bloque 3.2 de "PSPP v2.0 · Inicio, color y la
+          guía de uso": separada de las secciones de trabajo de arriba
+          (su propio borde, su propia franja), para que se encuentre
+          siempre en el mismo lugar en vez de perderse entre Tablero,
+          Proyectos, etc. */}
+      <div className="border-t border-guinda-600 px-2 py-2">
+        <NavLink
+          to="/guia-de-uso"
+          className={({ isActive }) =>
+            `flex items-center px-3 py-2.5 rounded-md text-sm font-medium transition-colors ${
+              isActive
+                ? 'bg-white/15 text-white border-l-2 border-white'
+                : 'text-white/70 hover:bg-white/10 hover:text-white'
+            }`
+          }
+        >
+          <BookOpen size={20} className="flex-shrink-0" />
+          {sidebarAbierto && <span className="ml-3">Guía de uso</span>}
+        </NavLink>
+      </div>
 
       {/* Info del usuario y logout */}
       <div className="border-t border-guinda-600 p-3">

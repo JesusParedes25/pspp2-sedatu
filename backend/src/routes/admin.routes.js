@@ -3,16 +3,13 @@
  * PROPÓSITO: Rutas de administración (solo superadmin).
  */
 const { Router } = require('express');
-const multer = require('multer');
 const { requiereRol } = require('../middleware/roles.middleware');
 const adminController = require('../controllers/admin.controller');
 const miembrosController = require('../controllers/miembros.controller');
+const publicoController = require('../controllers/publico.controller');
+const { upload } = require('../middleware/subidaArchivo.middleware');
 
 const router = Router();
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 200 * 1024 * 1024 } });
-
-// Ruta pública — config EmailJS para el frontend
-router.get('/config/publico', adminController.obtenerConfigPublico);
 
 // Solo superadmin puede acceder al resto
 router.use(requiereRol(['superadmin']));
@@ -58,9 +55,6 @@ router.put('/programas/:id', adminController.editarPrograma);
 router.patch('/programas/:id/activo', adminController.cambiarActivoPrograma);
 router.delete('/programas/:id', adminController.eliminarPrograma);
 
-// Configuración del sistema
-router.get('/config', adminController.obtenerConfig);
-router.put('/config', adminController.actualizarConfig);
 
 // ─── Tokens de servicio de la API de indicadores ─────────────────
 // Administrables desde el panel para no tener que tocar código ni
@@ -68,5 +62,9 @@ router.put('/config', adminController.actualizarConfig);
 router.get('/api-tokens', adminController.listarApiTokens);
 router.post('/api-tokens', adminController.crearApiToken);
 router.delete('/api-tokens/:id', adminController.revocarApiToken);
+// Probador (Bloque 8 del encargo): corre con la sesión del superadmin
+// (este mismo router ya exige requiereRol(['superadmin']) arriba),
+// nunca con un token real — el token solo se guarda hasheado.
+router.get('/api-tokens/probar', publicoController.probar);
 
 module.exports = router;

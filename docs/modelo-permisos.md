@@ -1,25 +1,24 @@
 # Modelo de permisos de PSPP v2.0
 
-> **Este documento corresponde al commit `d47b152cb7a6f903002bf7380b9284a8de53891e`
-> (2026-10-15, Fase 4, parte A — la matriz de capacidades completa,
-> sección 13 — + Fase 4, parte B v1 — transferencia de administración de
-> proyecto exclusiva de superadmin, sección 15.1) + Fase 4, parte B v2 —
-> corrige un hueco real de la v1: el cambio de función ahora avisa, en
-> correo y en notificación dentro de la plataforma; dos cuentas de
-> EmailJS independientes (sin ningún valor compartido) para "Invitación
-> a la plataforma" y "Asignación de participación"; 8 variables de
-> contenido en vez de 6, armadas por la plataforma; la etiqueta visible
-> de función (nunca el valor crudo) en ambos canales — descrito en este
-> mismo PR (sección 15.2).**
-> Regenerado por completo (no es un parche del documento anterior), porque
-> la versión previa describía el modelo PRE-Fase-1: el CHECK de 2 valores
-> de `proyecto_usuarios.rol`, el CHECK de 3 valores con `'invitado'` de
-> `nodo_miembros.rol`, y funciones de autorización escritas como cadenas
-> de OR hechas a mano — arquitectura que la migración 079 y la reescritura
-> de `funcion-efectiva.js`/`autorizacion.js` ya reemplazaron por completo,
-> aunque este archivo seguía sin decirlo. Si quien lea esto más adelante
-> encuentra código que ya no coincide con lo descrito aquí, el código
-> manda — y toca regenerar este documento otra vez, no parchearlo.
+> **Versión: paso 17 DGTIC. 2026-11-25.**
+> Jerarquía institucional de dos niveles entre direcciones (sección 17):
+> `direccion_general` (rol nuevo) ve todos los proyectos de TODAS las
+> Direcciones de Área de su Dirección General; `direccion` ve solo los
+> de su propia Dirección de Área, nunca los de otra área de la misma DG.
+> El modelo de lectura
+> de un proyecto (sección 5) tiene dos reglas (sección 5.1): la
+> visibilidad de seguimiento (estructura, avance, bitácora de cambios)
+> es total entre internos; el contenido de trabajo (comentarios,
+> documentos/evidencias, riesgos) exige participación real, por bloqueo
+> directo o por redacción del campo de contenido en los endpoints
+> agregados que mezclan las dos cosas. También cubre la matriz de
+> capacidades completa (sección 13), la transferencia de administración
+> de proyecto exclusiva de superadmin (sección 15.1) y el aviso de cambio
+> de función por correo y notificación dentro de la plataforma (sección
+> 15.2). El modelo de autorización vigente es una sola función,
+> `funcionEfectiva` (`backend/src/utils/funcion-efectiva.js`), comparada
+> contra un mínimo por `backend/src/utils/autorizacion.js`; si el código
+> y este documento no coinciden, manda el código.
 
 ## 0. Resumen ejecutivo
 
@@ -33,50 +32,82 @@ es sobre la primera:
    **Esto es lo que cubre este documento.**
 2. **¿Qué proyectos/nodos puede VER un usuario entre TODOS los que
    existen?** ("alcance de lectura por perfil" — superadmin/ejecutivo/
-   direccion/enlace/externo). La REGLA ya está decidida (sección 5):
-   lectura total entre perfiles internos sobre cualquier proyecto,
-   `externo` solo ve lo que le invitaron, y las vistas personalizadas
-   (Tablero, dashboard, mapas, Mis indicadores, Documentos) se quedan
-   acotadas a participación + el bono de DG de `direccion` (sección 9.1)
-   — excepto Mis actividades/Agenda, que son trabajo propio y nunca
-   llevan ese bono. Fase 2/Paso 1 (sección 7) cerró el grueso de la
-   lectura estructural y el directorio de usuarios; Fase 2/Paso 2
-   (sección 9) cerró el bono de DG y conectó dashboard/mapas agregados
-   al alcance real, retirando el `?id_dg=` libre; Fase 3 (sección 11)
+   direccion_general/direccion/enlace/externo). La REGLA ya está
+   decidida (sección 5), y desde el paso 14 DGTIC tiene dos partes
+   (sección 5.1): la estructura, el avance y la bitácora de cambios son
+   lectura total entre perfiles internos sobre cualquier proyecto; los
+   comentarios, documentos/evidencias y riesgos (contenido de trabajo,
+   no seguimiento) exigen participación real aunque el usuario sea
+   interno. `externo` solo ve lo que le invitaron, estructura incluida.
+   Las vistas personalizadas (Tablero, dashboard, mapas, Mis
+   indicadores, Documentos) se quedan acotadas a participación + el
+   bono institucional de `direccion` (su propia Dirección de Área) y
+   `direccion_general` (toda su Dirección General, sección 9.1) —
+   excepto Mis actividades/Agenda, que son trabajo propio y nunca llevan
+   ningún bono. Fase 2/Paso 1 (sección 7) cerró el grueso de la lectura
+   estructural y el directorio de usuarios; Fase 2/Paso 2 (sección 9)
+   cerró el bono institucional y conectó dashboard/mapas agregados al
+   alcance real, retirando el `?id_dg=` libre; Fase 3 (sección 11)
    mostró ese cálculo en la interfaz (candado, banda de consulta) sin
    cambiar el modelo. La Fase 4/parte A (sección 13) no cambia el modelo
    tampoco — levanta la matriz de capacidades y cierra tres huecos de
    implementación (lectura para interno, alcance de solicitudes,
-   exportar). Lo que queda pendiente está en la sección 14.
+   exportar). El paso 15 DGTIC agrega la jerarquía institucional de dos
+   niveles entre direcciones: `direccion_general` (rol nuevo, alcance de
+   Dirección General completa) y `direccion` acotado a su propia
+   Dirección de Área, nunca a las otras áreas de su misma DG (sección
+   17). Lo que queda pendiente sin una decisión tomada está en la
+   sección 14.
 
 La arquitectura de la pregunta 1 es una **escalera única de 4 peldaños**
 (`lectura < captura < responsable < administracion_proyecto`), resuelta
-en un solo lugar por **7 vías** que pueden otorgarla (superadmin, creador,
+en un solo lugar por **9 vías** que pueden otorgarla (superadmin, creador,
 invitación directa, ser responsable de un nodo, herencia del padre, rol a
-nivel proyecto, bono de DG para ejecutivo). Cada función con nombre en
-`autorizacion.js` es, sin excepción, una comparación de esa escalera
-contra un mínimo — no queda ninguna cadena de `if/OR` suelta decidiendo
-permisos por su cuenta.
+nivel proyecto, bono de DG para ejecutivo, bono de Dirección de Área para
+dirección y bono de DG para dirección general — estos dos últimos tope en
+`lectura`, nunca más alto). Cada función con nombre en `autorizacion.js` es, sin
+excepción, una comparación de esa escalera contra un mínimo — no queda
+ninguna cadena de `if/OR` suelta decidiendo permisos por su cuenta.
 
 ## 1. Los roles de `usuarios.rol`
 
-Migración 034. Cinco valores, CHECK `('superadmin', 'ejecutivo',
-'direccion', 'enlace', 'externo')`. Es el único rol **global** del
-usuario — no dice nada por sí solo sobre un proyecto concreto, salvo dos
-excepciones explícitas en el código:
+Migración 034 + 090. Seis valores, CHECK `('superadmin', 'ejecutivo',
+'direccion_general', 'direccion', 'enlace', 'externo')`. Es el único rol
+**global** del usuario — no dice nada por sí solo sobre un proyecto
+concreto, salvo las excepciones explícitas en el código:
 
 - `superadmin` → `administracion_proyecto` sobre CUALQUIER proyecto, sin
   condición (`funcion-efectiva.js:86`).
 - `ejecutivo` → `responsable` (nunca `administracion_proyecto`) sobre
   CUALQUIER proyecto cuya `id_dg_lider` coincida con su propio `id_dg`
-  (el "bono de DG", `funcion-efectiva.js:111-118`) — null-safe en ambos
-  lados, un `id_dg` nulo nunca hace match.
+  (el "bono de DG", vía `ejecutivo_dg`) — null-safe en ambos lados, un
+  `id_dg` nulo nunca hace match.
+- `direccion_general` (paso 15 DGTIC) → `lectura` sobre CUALQUIER
+  proyecto cuya `id_dg_lider` coincida con su propio `id_dg` (vía
+  `direccion_general_dg`) — todas las Direcciones de Área de su
+  Dirección General, nunca edición automática.
+- `direccion` → `lectura` sobre CUALQUIER proyecto cuya
+  `id_direccion_area_lider` coincida con su propio `id_direccion_area`
+  (vía `direccion_area`, paso 15 DGTIC CAMBIO 1) — solo su propia
+  Dirección de Área, nunca las otras áreas de su misma Dirección
+  General. Hasta el paso 14 DGTIC este bono fue por `id_dg` completo,
+  igual que `direccion_general`; el paso 15 lo acotó a su nivel real en
+  la jerarquía (sección 17).
 
-`direccion` y `enlace` no tienen ningún bono automático — su función
-depende enteramente de estar invitados (`proyecto_usuarios`/
-`nodo_miembros`) o de ser `id_creador`/`id_responsable` directo. `externo`
-tampoco tiene bono, y además es el único rol al que `puedeVerProyecto`
-(sección 5) le exige un peldaño explícito para poder ver un proyecto.
+`enlace` no tiene ningún bono automático — su función depende
+enteramente de estar invitado (`proyecto_usuarios`/`nodo_miembros`) o de
+ser `id_creador`/`id_responsable` directo. `externo` tampoco tiene bono,
+y además es el único rol al que `puedeVerProyecto` (sección 5) le exige
+un peldaño explícito para poder ver un proyecto.
+
+Jerarquía institucional entre los dos roles de dirección (paso 15
+DGTIC): una Dirección General (`direcciones_generales`) contiene varias
+Direcciones de Área (`direcciones_area.id_dg`). `direccion_general` es
+el nivel de arriba — ve todas las áreas de su DG; `direccion` es el
+nivel de abajo — ve solo su propia área, nunca las otras áreas de la
+misma DG. Ninguno de los dos gana edición automática por el bono: para
+capturar, los dos necesitan participación real, igual que cualquier
+otro rol.
 
 `requiereRol([...])` (`backend/src/middleware/roles.middleware.js`) es un
 segundo mecanismo, independiente de la escalera: rutas de administración
@@ -99,7 +130,7 @@ administracion_proyecto -> todo lo anterior en TODO el proyecto, + ficha del pro
 Cada peldaño incluye las facultades del anterior (`PELDANOS` + `indice()` +
 `alcanza()`, comparación por índice, nunca por nombre exacto).
 
-### 2.1 Las 7 vías (todas se evalúan; gana la más alta, nunca se restan entre sí)
+### 2.1 Las 9 vías (todas se evalúan; gana la más alta, nunca se restan entre sí)
 
 | Vía | Dónde se resuelve | Qué otorga |
 |---|---|---|
@@ -108,8 +139,18 @@ Cada peldaño incluye las facultades del anterior (`PELDANOS` + `indice()` +
 | `invitacion` | `nodo_miembros`/`proyecto_usuarios`, fila `estado='aceptada'` del elemento exacto | el `rol` aceptado de esa fila |
 | `responsable_de_nodo` | `etapas\|acciones\|tareas.id_responsable === usuario.id` | `responsable` directo sobre ese nodo |
 | `herencia` | resultado de un ascendiente (etapa > acción > subacción > tarea), re-etiquetado | lo que haya resuelto el ascendiente |
+<!-- "Cierre del modelo de urgencia": la jerarquía que la interfaz OFRECE
+     son cuatro niveles (Proyecto > Etapa > Acción > Tarea) — Subacción
+     existe en el esquema de `acciones` (columna `id_accion_padre`) y en
+     esta cadena de herencia por defensa (datos importados, por ejemplo),
+     pero ningún botón "Agregar X" la crea hoy; producción tiene 0 filas.
+     No confundir "existe en el modelo de datos" con "se ofrece en la
+     UI" al leer esta fila. -->
+
 | `proyecto` | `proyecto_usuarios`, fila aceptada a nivel de TODO el proyecto | el `rol` aceptado, aplicado al proyecto completo y a todos sus nodos |
 | `ejecutivo_dg` | `usuario.rol==='ejecutivo'` + mismo `id_dg` que `proyectos.id_dg_lider` | `responsable` (nunca más alto) |
+| `direccion_area` (paso 14 DGTIC, acotada a nivel área en el paso 15 CAMBIO 1) | `usuario.rol==='direccion'` + mismo `id_direccion_area` que `proyectos.id_direccion_area_lider` | `lectura` (nunca más alto — a propósito: ver sección 5.1) |
+| `direccion_general_dg` (paso 15 DGTIC) | `usuario.rol==='direccion_general'` + mismo `id_dg` que `proyectos.id_dg_lider` | `lectura` (nunca más alto, mismo criterio que `ejecutivo_dg` pero sin pasar de `lectura` — ver sección 17) |
 
 `masAlto(a, b)` resuelve el empate: en igualdad de peldaño gana el primer
 argumento — por eso los llamadores siempre ordenan la vía más específica
@@ -150,6 +191,7 @@ Cada una compara la escalera contra un mínimo. Tabla completa:
 | `puedeEditarProyecto` / `puedeGestionarProyecto` | `administracion_proyecto` | ficha del proyecto, eliminarlo |
 | `minimoParaPatchNodo(body)` | `responsable` si el body trae algún campo de `CAMPOS_FICHA_NODO`¹, si no `captura` | PATCH combinado de avance+ficha en `/etapas\|acciones\|tareas/:id` |
 | `puedeVerProyecto(usuario, idProyecto)` | ver sección 5 | — |
+| `puedeVerContenidoProyecto({usuario, idProyecto})` / `puedeVerContenidoNodo({usuario, tipoNodo, idNodo})` | `lectura` real (no el atajo de `puedeVerProyecto`) | ver sección 5.1 — comentarios, documentos/evidencias y riesgos |
 | `tienePeldanoProyecto` / `tienePeldanoNodo(usuario, tipo, id, minimo)` | el que se pida | primitivas genéricas, usadas directo por middleware cuando no hay una función con nombre que calce |
 
 ¹ `CAMPOS_FICHA_NODO = ['nombre', 'descripcion', 'tipo', 'id_responsable',
@@ -192,25 +234,38 @@ aplica el mismo criterio:
 | `exigirResolverBloqueo(param)` | SELECT `entidad_tipo,entidad_id,id_creador` de `bloqueos` por `id`; permite si es el creador O `puedeCapturarEn` en la entidad | `PUT /bloqueos/:id/resolver` (ver sección 6.1) |
 | `exigirEdicionDeNodoEnCuerpo()` | `req.body.{tipo_nodo,id_nodo}` (nombres propios de `actividad.controller.js`, distintos de `entidad_tipo`/`entidad_id`) | `POST /actividad` (ver sección 6.2) |
 
-Patrón "leer abierto, escribir cerrado": comentar/adjuntar/reportar un
-riesgo/bloqueo/entrada de actividad es **participar**, no mirar — por eso
-solo las rutas de escritura llevan una de estas factories; `GET` de
-comentarios/riesgos/evidencias/bloqueos sigue sin restricción de captura
-(la visibilidad dentro de SEDATU es total entre internos, sección 5) —
-solo exige poder VER el proyecto, vía `utils/alcance-lectura.js`
-(sección 7.1), no poder editarlo.
+Patrón "leer abierto, escribir cerrado" — **con una excepción desde el
+paso 14 DGTIC**: comentar/adjuntar/reportar un riesgo/bloqueo/entrada de
+actividad es **participar**, no mirar, por eso solo las rutas de
+escritura llevan una de estas factories. Para bloqueos esto sigue siendo
+"leer abierto" de verdad: `GET /bloqueos` solo exige poder VER el
+proyecto (`utils/alcance-lectura.js`, sección 7.1), no poder editarlo —
+la visibilidad dentro de SEDATU es total entre internos (sección 5). Para
+comentarios/riesgos/evidencias, en cambio, "leer" deja de estar abierto:
+pasan a exigir la misma participación real que escribirlos (sección 5.1,
+regla 2) — leer y escribir exigen ahora el mismo peldaño mínimo
+(`lectura` para leer, `captura` para escribir), solo que por rutas y
+factories distintas.
 
 ## 5. El modelo de alcance de lectura (decidido, Fase 2 / Paso 1)
 
 **Regla general**: cualquier perfil interno (`superadmin`, `ejecutivo`,
-`direccion`, `enlace`) puede abrir cualquier proyecto y leer su estructura,
-avance, documentos, comentarios, riesgos y bitácora — participe o no en
-él. Lo que distingue a quien participa de quien no es poder **actuar**
-(capturar avance, editar la ficha, resolver un bloqueo...), nunca poder
-**ver**. Donde un usuario no participa, ve todo igual, solo sin los
-botones de edición. `externo` es la única excepción real: solo ve los
+`direccion`, `enlace`) puede abrir cualquier proyecto y leer su
+estructura, su avance y su bitácora de cambios de estado/avance/equipo/
+indicadores — participe o no en él. Lo que distingue a quien participa de
+quien no es poder **actuar** (capturar avance, editar la ficha, resolver
+un bloqueo...), nunca poder **ver el seguimiento**. Donde un usuario no
+participa, ve la estructura y el avance igual, solo sin los botones de
+edición. `externo` es la única excepción real a esta regla: solo ve los
 proyectos a los que fue invitado — fuera de ahí no ve nada, ni la
 estructura.
+
+Comentarios, documentos/evidencias y riesgos son una pieza aparte, **no**
+cubierta por esta regla general: son contenido de trabajo, no
+seguimiento, y exigen participación real, aunque el usuario sea interno
+— ver sección 5.1, segunda regla. Por eso la bitácora de un proyecto
+(que combina las dos cosas) se sigue viendo entera sin participar, pero
+con el texto de sus comentarios/documentos/riesgos vacío.
 
 ```js
 async function puedeVerProyecto(usuario, idProyecto, db) {
@@ -230,28 +285,80 @@ personalizadas** — pantallas que agregan a propósito "lo tuyo", no "todo":
 Tablero, dashboard, mapas de Territorio, Mis indicadores, Documentos. Ahí
 sí se acota a participación (`backend/src/utils/alcanceProyectos.js`,
 sección 9.1), con una excepción propia: `direccion` suma también los
-proyectos de su DG líder aunque no participe en ellos directamente (el
-bono de DG). **Mis actividades y Agenda son la excepción a la excepción**:
-son trabajo propio de la persona (asignaciones directas), nunca llevan el
-bono — un director no hereda ahí los pendientes de los enlaces de su DG
-(sección 9.1). La sección **Proyectos con el filtro "Todos"**, en cambio,
+proyectos de su propia Dirección de Área aunque no participe en ellos
+directamente, y `direccion_general` suma los de TODA su Dirección
+General (el bono institucional). **Mis actividades y Agenda son la
+excepción a la excepción**: son trabajo propio de la persona
+(asignaciones directas), nunca llevan ningún bono — un director no
+hereda ahí los pendientes de los enlaces de su área o su DG (sección 9.1). La sección **Proyectos con el filtro "Todos"**, en cambio,
 es una vista estructural (no personalizada) y queda abierta a cualquier
-perfil interno, igual que cualquier otra lectura de proyecto.
+perfil interno, igual que cualquier otra lectura de proyecto. Aparte de
+estas vistas personalizadas, la única otra excepción a "lectura total
+entre internos" es el contenido de trabajo de la sección 5.1 — no una
+vista distinta, sino una pieza concreta (comentarios, documentos/
+evidencias, riesgos) dentro de las mismas pantallas de siempre.
 
-### 5.1 Dónde se aplica cada cosa
+### 5.1 Dos reglas, no una
 
-| Qué | Regla | Dónde |
+El modelo de lectura de un proyecto tiene exactamente dos reglas, cada
+una deliberada y resuelta por un mecanismo distinto:
+
+1. **La visibilidad de seguimiento dentro de la Secretaría es total, a
+   propósito.** Cualquier perfil interno (`superadmin`, `ejecutivo`,
+   `direccion`, `enlace`) ve la estructura, el avance y la bitácora de
+   cambios de cualquier proyecto, participe o no — es una plataforma
+   institucional de seguimiento, no un conjunto de silos por área.
+   `puedeVerProyecto` (sección 5) es esa regla hecha código: `true` sin
+   condición para cualquier interno, y solo para `externo` exige el
+   peldaño `lectura` sobre ese proyecto. La aplican las fábricas
+   `exigirVisibilidad*` (`utils/alcance-lectura.js`, sección 7.1).
+2. **El contenido de trabajo está acotado a quienes participan.**
+   Comentarios, documentos/evidencias y riesgos no son seguimiento: son
+   discusión de equipo, pueden traer información sensible, o son el
+   reconocimiento de que algo va mal — pertenecer a la Secretaría no
+   basta para verlos, hace falta una vía real de `funcionEfectiva`
+   (sección 2): ser creador, estar invitado, ser responsable del nodo, o
+   el bono institucional de `ejecutivo`/`direccion`/`direccion_general`.
+   `puedeVerContenidoProyecto`/
+   `puedeVerContenidoNodo` (sección 3) son esa regla hecha código —
+   exigen el peldaño `lectura` real, sin el atajo de `puedeVerProyecto`.
+   Se aplica de dos formas distintas según el endpoint:
+   - **Bloqueo directo** (`exigirParticipacion*`,
+     `utils/alcance-lectura.js`) en los endpoints dedicados a estas tres
+     categorías — comentarios, evidencias/documentos y riesgos, listados
+     e individuales, incluida la transmisión del archivo mismo. Sin
+     participación, 403 con `codigo: 'SIN_PARTICIPACION'` (distinto del
+     `NO_AUTORIZADO` de la regla 1, para que el frontend muestre
+     "contenido reservado" y no "sin acceso al proyecto").
+   - **Redacción** en los endpoints agregados que mezclan seguimiento
+     (debe seguir abierto) con contenido de trabajo embebido: estadísticas/
+     portada/actividad-reciente/bitácora/panorama/panorama-rápido de
+     proyecto, y el stream de actividad de un nodo
+     (`GET /actividad/:tipo_nodo/:id_nodo`). Ahí el endpoint sigue
+     respondiendo 200 con `exigirVisibilidad*` sin cambios; el controller
+     resuelve la participación una sola vez y la pasa como un booleano a
+     la capa de consulta, que redacta solo el campo de contenido (texto
+     de comentario, título/descripción de riesgo, nombre de archivo) a
+     `null` cuando falta — nunca el resto de la fila (conteos, avance,
+     estado, nivel del riesgo, nombre del nodo, autor, fecha). El
+     bloqueo entero se descartó a propósito para este segundo grupo:
+     perdería el detalle justo a quien participa, que es quien lo
+     necesita, y una bitácora sin texto de comentarios deja de servir
+     para ponerse al día.
+
+`externo` sigue siendo, además, la única excepción a la regla 1: fuera de
+los proyectos a los que fue invitado no ve ni la estructura, nunca llega
+a evaluar la regla 2.
+
+| Qué | Regla | Mecanismo |
 |---|---|---|
-| Estructura/avance/documentos/comentarios/riesgos/bitácora de un proyecto | Lectura total entre internos, `externo` solo si invitado | `puedeVerProyecto` + `utils/alcance-lectura.js` (sección 7) |
-| Tablero, dashboard, mapas, Mis indicadores, Documentos | Acotado a participación + bono de DG para `direccion` | `utils/alcanceProyectos.js` (sección 9.1) |
-| Mis actividades, Agenda | Acotado a asignación directa — SIN el bono de DG | `acciones.queries.js::obtenerAccionesAgenda` (sección 9.1) |
+| Estructura, avance, bitácora de cambios de un proyecto | Lectura total entre internos, `externo` solo si invitado | `puedeVerProyecto` + `exigirVisibilidad*` (sección 7) |
+| Comentarios, documentos/evidencias, riesgos (endpoints dedicados) | Acotado a participación real | `puedeVerContenido*` + `exigirParticipacion*` → 403 `SIN_PARTICIPACION` |
+| Lo mismo, embebido en estadísticas/portada/actividad-reciente/bitácora/panorama/panorama-rápido/stream de nodo | Acotado a participación real | 200 sin cambio de middleware; campo de contenido redactado a `null` |
+| Tablero, dashboard, mapas, Mis indicadores, Documentos | Acotado a participación + bono de Dirección de Área para `direccion` / bono de DG para `direccion_general` | `utils/alcanceProyectos.js` (sección 9.1) |
+| Mis actividades, Agenda | Acotado a asignación directa — SIN ningún bono institucional | `acciones.queries.js::obtenerAccionesAgenda` (sección 9.1) |
 | Proyectos → filtro "Todos" | Abierto a cualquier interno | ya así, sin cambios |
 | Directorio de usuarios (nombre/cargo/correo/DG/teléfono) | Campos por perfil + alcance por perfil | sección 7.3 (Bloque B) |
-
-En la práctica, antes de la Fase 2, `puedeVerProyecto` se invocaba en muy
-pocos lugares del código real (`carteras.controller.js::agregarProyectos`,
-y la suite de tests) — la Fase 2/Paso 1 (sección 7) es lo que la conectó,
-vía middleware, a la lectura estructural de un proyecto.
 
 ## 6. Fase 2, Paso 0 — tres bugs de escritura cerrados (no cambios de modelo)
 
@@ -328,15 +435,22 @@ resuelve "¿de qué proyecto es esto?" y después se aplica siempre
 
 | Factory | Cómo resuelve el proyecto | Aplicada en |
 |---|---|---|
-| `exigirVisibilidadProyecto(param)` | `req.params[param]` es el proyecto | `GET /proyectos/:id/{evidencias,riesgos,indicadores,indicadores/todos,indicadores/resumen,miembros,panorama}` |
-| `exigirVisibilidadNodo(tipoNodo, param)` | `obtenerProyectoIdDeNodo` (reusada de `autorizacion.js`) | `GET /etapas/:id`, `/acciones/:id`, evidencias/documentos/aportaciones por nodo |
+| `exigirVisibilidadProyecto(param)` | `req.params[param]` es el proyecto | `GET /proyectos/:id/{etapas,arbol,acciones,indicadores,indicadores/todos,miembros,panorama,panorama-rapido,stats,bitacora,portada-resumen,actividad-reciente,actividades-sin-fecha,campos-extra-schema}` |
+| `exigirVisibilidadNodo(tipoNodo, param)` | `obtenerProyectoIdDeNodo` (reusada de `autorizacion.js`) | `GET /etapas/:id`, `/acciones/:id`, aportaciones/indicadores por nodo, miembros-nodo por nodo |
 | `exigirVisibilidadNodoEnParams()` | tipo+id vienen en la propia ruta (`/actividad/:tipo_nodo/:id_nodo`); tipo inválido deja pasar para que el controller dé su 400 | `GET /actividad/:tipo_nodo/:id_nodo` |
-| `exigirVisibilidadDeEntidadEnQuery()` | `req.query.{entidad_tipo,entidad_id}`; sin ellos deja pasar (400 del controller) | `GET /comentarios`, `GET /bloqueos`, `GET /bloqueos/activo` |
-| `exigirVisibilidadRiesgo(param)` | SELECT `entidad_tipo,entidad_id` de `riesgos` | `GET /riesgos/:id`, `GET /riesgos/:id/evidencias` |
+| `exigirVisibilidadDeEntidadEnQuery()` | `req.query.{entidad_tipo,entidad_id}`; sin ellos deja pasar (400 del controller) | `GET /bloqueos`, `GET /bloqueos/activo`, `GET /conteo-descendientes` |
 | `exigirVisibilidadIndicador(param)` | `indicadores.id_proyecto`, columna propia | `GET /indicadores/:id`, `GET /indicadores/:id/aportaciones` |
-| `exigirVisibilidadEvidencia(param)` | SELECT `id_etapa,id_accion,id_subaccion,id_riesgo` de `evidencias` | `GET /evidencias/:id/descargar` |
-| `exigirVisibilidadActividadPorId(param)` | `actividad.id_proyecto`, columna propia (migración 039) | `GET /actividad/:id/descargar` |
 | `exigirSoloInternos()` | sin proyecto que resolver — las plantillas de importación son por DG, no por proyecto; replica el mismo criterio interno/externo de `puedeVerProyecto` sin exigirle un `idProyecto` | `GET /plantillas-importacion/:id` |
+
+Riesgos, evidencias/documentos y `GET /comentarios` tenían aquí su propia
+fila (`exigirVisibilidadRiesgo`, `exigirVisibilidadEvidencia`,
+`exigirVisibilidadActividadPorId`, y una rama de
+`exigirVisibilidadDeEntidadEnQuery`) — el paso 14 DGTIC las reclasificó a
+participación real (sección 5.1, regla 2): esas tres categorías ya no
+pasan por `puedeVerProyecto` ni por este archivo con la fábrica de
+visibilidad, sino por `exigirParticipacion*`, con el mismo patrón de
+"resolver primero a qué proyecto/nodo pertenece esto" pero evaluando
+`tienePeldanoProyecto`/`tienePeldanoNodo` en vez de `puedeVerProyecto`.
 
 **Cambio de criterio en `GET /bloqueos` y `GET /bloqueos/activo`**: el
 Paso 0 (sección 6.1) les había puesto `captura`-o-superior (un criterio
@@ -349,20 +463,26 @@ cualquier otro dato de proyecto — así que estos dos GET pasan a
 `PUT /bloqueos/:id/resolver` (una acción, no una lectura) conserva el
 criterio de captura-o-creador del Paso 0, sin cambios.
 
-**Deliberadamente fuera de este PR** (mismo criterio: no se nombraron en
-el Paso 1/2 de este trabajo, se reportan en vez de tocarse): los listados
-de riesgos por nodo (`/etapas|acciones|subacciones|tareas/:id/riesgos`),
-`/etapas/:id/indicadores`, y `/proyectos/:id/panorama-rapido` tienen el
-mismo hueco de visibilidad hoy — ver sección 8.
+Los listados de indicadores por nodo o por acción
+(`/etapas/:id/indicadores`, `/acciones/:id/indicadores`),
+`/indicadores/:id/resumen-aportaciones` y `/proyectos/:id/panorama-rapido`
+quedan conectados al mismo criterio que el resto de esta sección: lectura
+total entre internos, `externo` solo si invitado — `panorama-rapido`
+redacta aparte el texto de actividad embebido (sección 5.1, regla 2). Los
+listados de riesgos por nodo
+(`/etapas|acciones|subacciones|tareas/:id/riesgos`) NO quedan aquí desde
+el paso 14 DGTIC: pasaron a `exigirParticipacionNodo` (sección 5.1).
 
 ### 7.2 Bloque A, Paso 2 — lectura a nivel proyecto
 
-`/proyectos/:id/evidencias|riesgos|indicadores(/todos|/resumen)` quedan
-con `exigirVisibilidadProyecto()`. "Aportaciones" y "documentos" no
-tienen una ruta literal `/proyectos/:id/...` — se interpretaron como sus
+`/proyectos/:id/indicadores(/todos|/resumen)` queda con
+`exigirVisibilidadProyecto()`. "Aportaciones" y "documentos" no tienen
+una ruta literal `/proyectos/:id/...` — se interpretaron como sus
 listados por nodo ya existentes (`/etapas|acciones|tareas/:id/aportaciones`,
 `/etapas|acciones|tareas/:id/documentos`), que son la única superficie de
-lectura real para esas dos categorías.
+lectura real para esas dos categorías. `/proyectos/:id/evidencias` y
+`/proyectos/:id/riesgos` pasaron a `exigirParticipacionProyecto()` en el
+paso 14 DGTIC (sección 5.1) — ya no viven en esta regla.
 
 ### 7.3 Bloque B — directorio de usuarios
 
@@ -401,32 +521,53 @@ pendientes). "Personalizada" distingue estas vistas de las estructurales
 del Paso 1 (sección 7): ahí el usuario pide UN proyecto/nodo concreto;
 aquí pide un agregado de "lo que me toca" entre TODOS los proyectos.
 
-### 9.1 El bono de DG — definición exacta
+### 9.1 El bono institucional — definición exacta
 
-Un usuario `direccion` recibe la **unión de exactamente dos conjuntos**,
-calculada por `alcanceProyectosUsuario`/`alcanceProyectosUsuarioONull`
-(`backend/src/utils/alcanceProyectos.js`):
+`alcanceProyectosUsuario`/`alcanceProyectosUsuarioONull`
+(`backend/src/utils/alcanceProyectos.js`) dan, a cada uno de los dos
+roles de dirección, la **unión de exactamente dos conjuntos** — mismo
+patrón, dos niveles distintos de la jerarquía institucional (sección 17):
 
-1. Los proyectos donde participa — igual que cualquier otro perfil
-   (`miembrosQueries.obtenerProyectosUsuario`).
-2. Los proyectos cuya dirección general dueña es la suya
-   (`proyectos.id_dg_lider = usuario.id_dg`), participe o no.
+- **`direccion`**: (1) los proyectos donde participa
+  (`miembrosQueries.obtenerProyectosUsuario`) y (2) los proyectos de su
+  propia Dirección de Área (`proyectos.id_direccion_area_lider =
+  usuario.id_direccion_area`), participe o no. **Nunca** los de otra
+  área, aunque esa área cuelgue de la misma Dirección General.
+- **`direccion_general`**: (1) los proyectos donde participa y (2) los
+  proyectos de TODA su Dirección General (`proyectos.id_dg_lider =
+  usuario.id_dg`), participe o no — todas las Direcciones de Área que
+  cuelguen de ella, no solo una.
 
-**Nada más.** Deliberadamente **NO** incluye proyectos de otra DG por el
-solo hecho de que un enlace de su propia dirección participe ahí —
-eso se consideró y se descartó por costo/complejidad; si se pide en el
-futuro, es otro PR. La resolución compara `proyectos.id_dg_lider` contra
-`usuario.id_dg` directamente — **nunca** cruzando `proyecto_usuarios` ni
-`nodo_miembros` para rastrear membresías de terceros (la prueba que fija
-esto, `alcanceProyectos.test.js`, verifica que el SQL del lado de DG no
-referencia ninguna de esas dos tablas). `direccion` sin `id_dg` no recibe
-bono (cae a solo participación, sin error). `superadmin`/`ejecutivo` ven
-todo, sin tocar membresía. `enlace`/`externo` nunca llevan bono.
+**Nada más en ningún caso.** Deliberadamente **NO** incluyen proyectos
+fuera de su propio nivel (área u DG, según el rol) por el solo hecho de
+que un enlace de su misma dirección participe ahí — eso se consideró y
+se descartó por costo/complejidad; si se pide en el futuro, es otro PR.
+Cada resolución compara la columna del proyecto directamente contra la
+del usuario (`id_direccion_area_lider`/`id_dg_lider`) — **nunca**
+cruzando `proyecto_usuarios` ni `nodo_miembros` para rastrear membresías
+de terceros (la prueba que fija esto, `alcanceProyectos.test.js`,
+verifica que el SQL de cada bono no referencia ninguna de esas dos
+tablas, y que el de `direccion` no referencia `id_dg_lider` ni el de
+`direccion_general` referencia `id_direccion_area_lider`). Sin el campo
+correspondiente (`id_direccion_area`/`id_dg` nulo) no hay bono, cae a
+solo participación, sin error. `superadmin`/`ejecutivo` ven todo, sin
+tocar membresía. `enlace`/`externo` nunca llevan bono.
 
 **Mis actividades y Agenda son la excepción a la excepción** (ya anotado
 en la sección 5): `acciones.controller.js::agenda` resuelve siempre por
-el id propio del usuario, nunca por `id_dg` — un director no hereda ahí
-los pendientes de los enlaces de su DG.
+el id propio del usuario, nunca por `id_direccion_area` ni por `id_dg` —
+un director no hereda ahí los pendientes de los enlaces de su área o su DG.
+
+Cada bono es un mecanismo aparte de su vía homóloga en
+`funcionEfectivaEnProyecto` (sección 2.1): `direccion_area` para
+`direccion`, `direccion_general_dg` para `direccion_general`. Mismo
+criterio que su bono de `alcanceProyectos.js`, pero resuelto por código
+distinto para un propósito distinto: este acota QUÉ PROYECTOS entran en
+una vista personalizada (Tablero, Documentos...); la vía de la escalera
+decide si el usuario VE EL CONTENIDO DE TRABAJO (sección 5.1) de un
+proyecto que ya tenía abierto por `puedeVerProyecto`. No competir por la
+lectura estructural (que ya era total) fue la razón de no reusar este
+mismo `alcanceProyectosUsuario` para eso.
 
 ### 9.2 Grupo 1 — ya conectados, ganan el bono sin cambio de código propio
 
@@ -438,8 +579,9 @@ compartida, lo ganan automáticamente: `GET /inicio`,
 `GET /geo/territorio/estado/:cve_ent/detalle`, `/municipios-actividad`,
 `/geo/territorio/zm/:gid/detalle`, `GET /indicadores/mios` ("Mis
 indicadores"), `GET /evidencias` (listado, "Documentos"). Decisión de
-producto confirmada: un director ve en estos lugares los indicadores y
-documentos de los proyectos de su DG, igual que el resto del Grupo 1.
+producto confirmada: un director de área ve en estos lugares los
+indicadores y documentos de los proyectos de su propia área, y un
+director general los de toda su DG, igual que el resto del Grupo 1.
 
 ### 9.3 Grupo 2 — conectados por primera vez a `alcanceProyectosUsuarioONull`
 
@@ -509,7 +651,9 @@ ahora llama a `funcionEfectivaPorLotes(usuario, proyectoId)` y filtra
 la MISMA función que usa `autorizacion.js` para aceptar o rechazar una
 escritura real, no de una copia. El controller pasa ahora el objeto
 `usuario` completo (antes solo `usuario.id`) porque
-`funcionEfectivaPorLotes` necesita `rol`/`id_dg` para el bono de DG.
+`funcionEfectivaPorLotes` necesita `rol`/`id_dg`/`id_direccion_area` para
+los bonos institucionales (`ejecutivo_dg`, `direccion_area`,
+`direccion_general_dg`).
 
 En el frontend, `usePermisos.js::permisosDeNodo` (líneas 184-220) ya
 hacía exactamente lo que este paso necesitaba mostrar — `esSoloLectura`
@@ -765,7 +909,7 @@ descendiente) — una asignación en un nodo nunca sube a su padre.
 - **`GET /proyectos/:id/imagen`**: sigue respondiendo sin pasar por
   `verificarToken` — la razón del comentario en `routes/index.js` es
   real (un `<img src>` nunca envía el header `Authorization`; el JWT
-  vive en `localStorage`, nunca en una cookie), así que moverlo tal
+  vive en `sessionStorage`, nunca en una cookie), así que moverlo tal
   cual rompería el 100% de las portadas, no solo las de quien no tiene
   permiso. Cerrar el hueco real (cualquiera, sin sesión, puede pedir la
   imagen de cualquier proyecto por id) necesita un mecanismo nuevo
@@ -890,13 +1034,15 @@ construcción, lo que aparece en la bandeja es ahora exactamente lo que
 `responder()` va a aceptar; antes podían desincronizarse (y de hecho lo
 estaban, ver el hallazgo de abajo).
 
-**El bono de DG de `direccion`** (poder resolver solicitudes de
-proyectos que lidera su DG) nunca fue parte de la escalera general —
-`funcion-efectiva.js` solo le da ese bono a `ejecutivo`. Es una
-extensión deliberada, exclusiva de solicitudes, que ya vivía en
-`pendientesQuePuedeResolver` desde antes de esta ronda; se replicó
-también dentro de `responder()` (`porBonoDireccion`, líneas 255-257)
-para que ambos lugares queden de acuerdo — **sin este PR, un director
+**El bono institucional para resolver solicitudes** (de `direccion`
+sobre los proyectos de su propia Dirección de Área, y de
+`direccion_general` sobre los de toda su Dirección General) nunca fue
+parte de la escalera general — `funcion-efectiva.js` solo le da un bono
+incondicional a `ejecutivo`. Es una extensión deliberada, exclusiva de
+solicitudes, que ya vivía en `pendientesQuePuedeResolver` desde antes de
+esta ronda; se replicó también dentro de `responder()`
+(`porBonoDireccion`, exportada de `solicitudes.queries.js` y usada en
+los dos lugares) para que ambos queden de acuerdo — **sin este PR, un director
 veía la solicitud en su bandeja por este bono y, al intentar
 aceptarla, se topaba con un 403**: el mismo defecto "visible pero no
 resoluble" que esta ronda vino a cerrar para el caso nodo/proyecto,
@@ -917,8 +1063,9 @@ resolver, igual que ya corregía el caso de `direccion`.
 
 Quienes ya podían resolver todo de verdad (no solo verlo en la
 bandeja) siguen pudiendo: `superadmin` (incondicional, dentro de la
-propia `funcionEfectivaEnNodo`/`EnProyecto`), `ejecutivo`/`direccion`
-con el DG correcto, y cualquier `responsable`/`administracion_proyecto`
+propia `funcionEfectivaEnNodo`/`EnProyecto`), `ejecutivo`/`direccion_general`
+con el DG correcto, `direccion` con la Dirección de Área correcta, y
+cualquier `responsable`/`administracion_proyecto`
 del proyecto completo (vía herencia hacia los nodos, sección 13.2).
 
 ### 13.5 Commit 4 — `GET /proyectos/:id/exportar` sin candado de visibilidad
@@ -1008,10 +1155,6 @@ contra `'externo'`, un valor que ese campo nunca tiene — así que el
 
 ## 14. Qué queda pendiente (decisiones de producto y endpoints sin migrar)
 
-- **Listados de riesgos por nodo, `/etapas/:id/indicadores`,
-  `/proyectos/:id/panorama-rapido`**: mismo hueco de visibilidad
-  (`externo` sin filtrar) que el resto de la lectura estructural, no
-  nombrados en el Paso 1/2 de este PR — pendientes de una ronda futura.
 - **Teléfono en el directorio de usuarios**: columna que no existe hoy en
   `usuarios` — pendiente de decidir si se agrega (y entonces aplicar el
   filtro de campo por perfil ya diseñado en 7.3) antes de construir nada.
@@ -1051,6 +1194,14 @@ contra `'externo'`, un valor que ese campo nunca tiene — así que el
   nunca se validó contra deficiencias de visión de color** (sección
   11.2) — preexistente a este PR, que solo lo hizo más visible al
   intentar atenuar el punto.
+- **`GET /inicio` (Tablero) y `obtenerRiesgosAbiertos`/`obtenerActividadReciente`
+  de `inicio.queries.js`**: mezclan proyectos de varias DG en una sola
+  llamada, sin una participación única que aplicarles a todos — en vez de
+  resolverla por fila, quedan siempre del lado seguro (contenido de
+  trabajo redactado también para quien sí participa en algún proyecto de
+  ese tablero, incluido `ejecutivo`/`direccion` en proyectos de su propia
+  DG). Corregirlo por fila es trabajo aparte, fuera de este paso (14
+  DGTIC), que se limitó al contenido de trabajo DENTRO de un proyecto.
 - **`text-gray-500` (chips/contadores del panel) y `text-gray-400`
   (leyendas como "Calculado desde sus acciones.") no pasan 4.5:1 contra
   el fondo `bg-gray-150` del panel bloqueado** (4.16:1 y 2.18:1 — ambos
@@ -1115,191 +1266,130 @@ controller: 400 sin `id_usuario`, happy path con bitácora+2
 notificaciones, y que un error tipado de la query se reenvía a
 `next(err)` sin que el controller lo intercepte).
 
-### 15.2 Correo de aviso a quien ya tiene cuenta (v2 — corrige un hueco de la v1)
+### 15.2 Correo de aviso a quien ya tiene cuenta (v3 — correo pasa al servidor, se retira EmailJS)
 
-**Contexto**: ya existía `enviarCorreoInvitacion` (en
-`AdminCatalogos.jsx`) para avisarle a un usuario NUEVO que se le creó
-una cuenta. Esta pieza agrega el aviso a alguien que YA TIENE CUENTA,
-para 5 situaciones: lo asignan a un proyecto completo, lo asignan a una
-parte, le aceptan una solicitud de participación, le cambian la
-función, o alguien solicita participar en algo que esa persona puede
-resolver. Las primeras 4 avisan a la persona cuya participación
-cambió; la 5ª es la única que avisa en la dirección contraria — a
-quien DECIDE, no a quien pide (ver 15.2.3, punto 5). La primera versión
-de esta pieza (mismo PR, antes de esta corrección) solo cubría las
-primeras 3 — dejaba fuera el cambio de función con el argumento de que
-"no hay nada que aceptar o rechazar". Ese argumento es cierto, pero no
-justifica el silencio: a quien le cambian la función le cambian lo que
-puede hacer (subir de Colaborador a Responsable, por ejemplo, le da
-crear acciones/tareas, mover fechas límite e invitar o retirar gente),
-y enterarse de eso no es opcional. Ver 15.2.4 para el cierre completo
-de ese hueco — en los dos canales, no solo en el correo. La solicitud
-de participación (5ª situación) se agregó después, en una ronda
-aparte — ver 15.2.3, punto 5.
+**Contexto**: cubre 4 situaciones donde algo le pasa a la participación
+de alguien que YA TIENE CUENTA: lo asignan a un proyecto completo, lo
+asignan a una parte, le aceptan una solicitud de participación, o le
+cambian la función. Hay una 5ª situación de correo que vive en el
+mismo módulo pero avisa en la dirección contraria — a quien DECIDE, no
+a quien actuó (ver 15.2.3, punto 5) — y una 6ª que no es de este
+documento (invitación a una cuenta nueva, disparada al crear el
+usuario, ver `backend/src/controllers/admin.controller.js::crearUsuario`).
 
-#### 15.2.1 Dos cuentas de EmailJS, sin ningún valor compartido entre ellas
+**Paso 8 DGTIC (esta versión) retira por completo el mecanismo
+anterior**: ya no hay EmailJS, ni envío disparado desde el navegador,
+ni `configuracion_sistema` (la tabla se elimina en la migración 089,
+sin dejar lector ni escritor pendiente). El correo ahora es
+responsabilidad exclusiva del backend: se genera y se manda en el
+mismo código que aplica el cambio, nunca por un componente de React
+que conozca credenciales de correo. Las dos razones que motivaron el
+cambio: (a) el envío desde el navegador era de mejor esfuerzo, no
+garantizado (ver la v2 de esta sección, ahora retirada) — si quien
+actuaba cerraba la pestaña, el correo podía no salir; (b) había un
+endpoint que exponía credenciales de un servicio externo al navegador
+para que el flujo de recuperación de contraseña (que ocurre antes de
+iniciar sesión) pudiera usarlas.
 
-El plan gratuito de EmailJS da 2 plantillas por cuenta. Con la de
-"Invitación a la plataforma" ya ocupando una, "Asignación de
-participación" (las 5 situaciones de arriba) necesita vivir en una
-**cuenta de EmailJS completamente distinta** — dos cuentas gratuitas
-dan 4 plantillas en total, dos de margen para el futuro. Por eso cada
-plantilla guarda su propio trío COMPLETO e INDEPENDIENTE de
-credenciales (Service ID + Template ID + Public Key) — ninguna hereda
-nada de la otra, ni siquiera el toggle "Habilitar envío de correos"
-(ese solo gates el camino de invitación, que ya lo tenía antes de esta
-ronda; el de asignación se envía o no según si su propio trío está
-completo, sin un interruptor aparte).
+#### 15.2.1 Transporte: SMTP genérico del lado del servidor, una sola interfaz
 
-Migración `082_emailjs_asignacion_cuenta_propia.sql` retira la clave
-única de la v1 (`emailjs_template_id_asignacion`, que sí reusaba el
-`service_id`/`public_key` de invitación — el hueco que esta migración
-corrige) y la reemplaza por un trío propio:
-`emailjs_asignacion_service_id`, `emailjs_asignacion_template_id`,
-`emailjs_asignacion_public_key`. El valor que la v1 ya hubiera
-capturado se migra al nuevo campo de `template_id` en la misma
-migración (`UPDATE ... FROM`, solo si el nuevo campo está vacío) —
-nunca se pierde ni hay que volver a escribirlo a mano; verificado
-contra una copia de datos simulando ese caso antes de mergear esta
-ronda. `admin.controller.js::obtenerConfigPublico` expone las 7 claves
-finales (las 4 de invitación — `emailjs_service_id`,
-`emailjs_template_id`, `emailjs_public_key`, `emailjs_enabled` — más
-las 3 nuevas de asignación).
+Todo el sistema manda correo a través de
+`backend/src/utils/correo.js::enviarCorreo({ para, asunto, texto })` —
+ningún controlador usa `nodemailer` directo. El transporte se
+configura por variables de entorno (`SMTP_HOST`, `SMTP_PUERTO`,
+`SMTP_USUARIO`, `SMTP_CONTRASENA`, `SMTP_SEGURO`, `CORREO_REMITENTE`,
+`CORREO_REMITENTE_NOMBRE` — ver `deploy/README.md`), no por una fila
+en una tabla administrable desde el panel: el host SMTP es
+configuración de cada ambiente, no un dato de negocio.
 
-**Configuración en Administración** (`TabConfiguracion`,
-`AdminCatalogos.jsx`): dos bloques independientes
-(`BloqueEmailJS`, un componente chico reusado por los dos), cada uno
-con sus 3 campos, una línea que explica para qué sirve, y la lista de
-variables que esa plantilla necesita — para que quien la arme en
-EmailJS no tenga que adivinar ni venir a preguntar:
-- **"Invitación a la plataforma"** — "Se envía a una persona que aún
-  no tiene cuenta, para que la cree y entre por primera vez." Variables:
-  `to_name`, `to_email`, `invite_link`.
-- **"Asignación de participación"** — "Se envía a quien ya tiene
-  cuenta cuando la asignan a un proyecto o a una parte, cuando le
-  aceptan una solicitud, cuando cambia su función, o —a quien puede
-  resolverla— cuando alguien solicita participar." Variables: las 8
-  de 15.2.2.
+**`SMTP_HOST` es el interruptor, no el momento del despliegue**: sin
+`SMTP_HOST`, el envío queda deshabilitado — se avisa una sola vez al
+arrancar (`avisarSiDeshabilitado`, llamado desde `server.js`) y cada
+intento omitido se registra en el log con destinatario y motivo. Con
+`SMTP_HOST` definida, el envío se intenta de verdad, con topes de
+conexión de 10 s (`connectionTimeout`/`greetingTimeout`/
+`socketTimeout`) para que un relevo inalcanzable nunca cuelgue la
+petición HTTP que disparó el correo. En los dos casos,
+`enviarCorreo` nunca lanza: la operación que lo originó (crear
+usuario, pedir recuperación, asignar a un proyecto, aceptar una
+solicitud...) ya se completó o se completa igual aunque el correo
+falle u omita, y el fallo queda en el log del servidor, no en la
+tabla de auditoría de negocio.
 
-#### 15.2.2 Una sola plantilla, texto armado por la plataforma
+#### 15.2.2 Un solo texto por situación, armado por la plataforma
 
-El texto viaja como variable — la plantilla de EmailJS solo lo pinta,
-nunca decide la redacción. 8 variables finales
-(`frontend/src/utils/correoAsignacion.js`):
+Los cuerpos viven en un único módulo,
+`backend/src/utils/correoTextos.js`, una función por situación —
+texto plano, sin imágenes ni recursos externos, para que sea la misma
+fuente que se lee al redactar la relación de correos del sistema
+(entregable DGTIC). Las 4 situaciones de esta sección usan
+`asignacion`, `cambioFuncion` y `solicitudAceptada` (más
+`solicitudPorResolver`, situación 5 — ver 15.2.3); cada una recibe
+`nombre` (de quien recibe), `quien` (actuó), `funcion` (etiqueta
+visible), `destino` (frase ya armada, "el proyecto «Y»" o "la etapa
+«X» del proyecto «Y»" — `destinoTexto()` en `utils/correo.js`) y
+`enlace` (`enlaceNotificaciones()` cuando hay algo que aceptar o
+rechazar, `enlaceProyecto()` cuando el cambio ya se aplicó):
 
-| Variable | Contenido |
-|---|---|
-| `to_name` | nombre de quien recibe |
-| `to_email` | correo de quien recibe |
-| `titulo` | encabezado del correo (también sirve de asunto) |
-| `mensaje` | la frase principal, ya armada por la plataforma |
-| `destino` | nombre del proyecto o de la parte |
-| `funcion` | etiqueta visible: Colaborador, Responsable, Solo lectura |
-| `texto_boton` | texto del botón |
-| `enlace` | a dónde lleva el botón |
+| Situación | Asunto | Cuerpo (resumen) | Enlace |
+|---|---|---|---|
+| Asignado al proyecto completo o a una parte | Te asignaron en PSPP | "{quien} te asignó como {funcion} en {destino}." | `/notificaciones` |
+| Cambio de función | Cambió tu función en PSPP | "{quien} cambió tu función en {destino}. Ahora eres {funcion}." | el proyecto o nodo |
+| Solicitud aceptada | Aceptaron tu solicitud en PSPP | "{quien} aceptó tu solicitud. Ya puedes participar como {funcion} en {destino}." | el proyecto o nodo |
+| Solicitud de participación (situación 5, a quien decide) | Solicitud de participación en PSPP | "{quien} solicitó participar como {funcion} en {destino}." | `/notificaciones` |
 
-Los 5 textos fijos, uno por situación (`textosAsignacionProyecto`,
-`textosAsignacionNodo`, `textosSolicitudAceptada`, `textosCambioFuncion`,
-`textosSolicitud`, en el mismo archivo):
+"Asignado al proyecto" y "asignado a una parte" comparten la misma
+función (`correoTextos.asignacion`) — solo cambia `destino`, igual que
+en la v2. Las etiquetas de función (`Colaborador`/`Responsable`/`Solo
+lectura`) salen de `correoTextos.etiquetaFuncion`, espejo del mismo
+mapa que usa `backend/src/utils/etiquetas-funcion.js` para la
+notificación dentro de la plataforma — un correo que dijera "ahora
+eres captura" no se entiende.
 
-| Situación | `titulo` | `mensaje` | `texto_boton` | `enlace` |
-|---|---|---|---|---|
-| Asignado al proyecto completo | Te asignaron a un proyecto | "{quien} te asignó como {funcion} en {destino}." | Ver mi invitación | `/notificaciones` |
-| Asignado a una parte | Te asignaron a una parte de un proyecto | "{quien} te asignó como {funcion} en {destino}." | Ver mi invitación | `/notificaciones` |
-| Solicitud aceptada | Aceptaron tu solicitud | "{quien} aceptó tu solicitud. Ya puedes participar como {funcion} en {destino}." | Ir al proyecto | el proyecto o nodo |
-| Cambio de función | Cambió tu función | "{quien} cambió tu función en {destino}. Ahora eres {funcion}." | Ir al proyecto | el proyecto o nodo |
-| Solicitud de participación | Solicitud de participación | "{quien} solicitó participar como {funcion} en {destino}." | Revisar solicitud | `/notificaciones` |
+#### 15.2.3 Disparada en el backend, en el mismo código que guarda cada cambio
 
-Las tres primeras filas llevan a notificaciones porque hay algo que
-aceptar o rechazar; "Cambio de función" lleva directo al trabajo
-porque ya no hay nada que decidir. "Solicitud de participación" es la
-única dirigida a quien DECIDE, no a quien actuó — ver 15.2.3, punto 5.
-`mensaje` se compone con la misma frase natural en los 5 casos ("{quien}
-...  en {destino}[, ahora eres {funcion}]."), donde `destino` ya es una
-frase completa y autocontenida (`construirDestino()`: "el proyecto «Y»"
-o "la etapa «X» del proyecto «Y»") — un ajuste sobre el fraseo textual
-que se pidió originalmente para la situación "asignado a una parte"
-(que mencionaba `{destino}` y `{proyecto}` como dos tokens separados
-dentro de la misma oración): aquí se fusionan en una sola variable
-`destino` ya completa, en vez de agregar una 9ª variable `proyecto`
-solo para ese caso — mismo criterio de "texto armado por la
-plataforma", con una sola frase coherente en los 5 casos en lugar de
-una construida a mano por caso.
+Las 5 situaciones viven ahora en el controlador, junto a
+`crearNotificacion` — no hay un segundo viaje desde el frontend después
+de leer la respuesta:
 
-**Sin configurar → no se envía, y queda registrado**: si a la cuenta
-de "Asignación de participación" le falta cualquiera de sus 3 campos,
-`enviarCorreoAsignacion` no intenta el envío
-(`console.warn` + `{enviado:false, motivo:'sin_configuracion'}`) — la
-asignación/aceptación/cambio ya se guardó antes de llegar aquí, así
-que nunca se bloquea por esto.
-
-#### 15.2.3 Disparada en los mismos 5 lugares donde algo le pasa a la participación de alguien
-
-1. **Asignación a proyecto o a nodo** desde Configuración → Equipo y
-   permisos — `GestorUsuariosProyecto.jsx::ModalInvitar::handleInvitar`
-   (un solo call site cubre las dos situaciones, según `alcance`).
-2. **Asignación a un nodo** desde la pestaña Equipo de Seguimiento
-   (`SeccionMiembrosNodo.jsx::confirmarAgregar`) — call site distinto
-   del anterior, mismo efecto. Este componente sigue sin recibir el
-   nombre del proyecto de ninguno de sus 2 padres (`NodoCard.jsx`,
-   `PestanasDetalle.jsx`): lo pide por su cuenta
-   (`obtenerProyecto(idProyecto)`) solo cuando hace falta mandar el
-   correo.
-3. **Aceptación de una solicitud de participación**
-   (`SolicitudesPorResolver.jsx::responder`, solo si
-   `respuesta === 'aceptar'` — declinar no asigna nada que avisar).
+1. **Asignación a proyecto** —
+   `miembros.controller.js::notificarNuevoMiembro`, llamada desde
+   `agregarMiembro` (rama de alta nueva) y desde `crearInvitacion`.
+2. **Asignación a un nodo** —
+   `nodo-miembros.controller.js::notificarNuevoMiembroNodo`, llamada
+   desde `agregar()`.
+3. **Aceptación de una solicitud de participación** —
+   `solicitudes.controller.js::responder()`, solo si
+   `respuesta === 'aceptar'` (declinar no asigna nada que avisar).
 4. **Cambio de función de alguien ya aceptado** — dos call sites
-   simétricos: `GestorUsuariosProyecto.jsx::handleCambiarRol` (alcance
-   proyecto o nodo, ambos pasan por este mismo handler) y
-   `SeccionMiembrosNodo.jsx::cambiarRol` (alcance nodo, desde
-   Seguimiento). Ninguno de los dos asume que el cambio es real: el
-   backend ya lo sabe con certeza (ver 15.2.4) y lo devuelve en la
-   respuesta (`cambio_rol: true/false`) — si la persona todavía estaba
-   PENDIENTE de aceptar, cambiarle la función antes de que acepte
-   sigue siendo una asignación (situación 1/2), no un cambio de
-   función (situación 4); el frontend confía en ese flag en vez de
-   volver a adivinar el estado por su cuenta.
+   simétricos: `miembros.controller.js::notificarCambioRol` (alcance
+   proyecto) y el bloque en línea dentro de
+   `nodo-miembros.controller.js::actualizar()` (alcance nodo). Ninguno
+   de los dos asume que el cambio es real: la misma lógica de 15.2.4
+   decide `cambio_rol` antes de llegar aquí.
 5. **Solicitud de participación creada** —
-   `BotonSolicitarParticipar.jsx::enviar` → `avisarDestinatarios`. Es
-   la única de las 5 que no avisa a la persona cuya participación
-   cambió: avisa a quienes PUEDEN RESOLVER la solicitud —
-   exactamente a los mismos que ya reciben la notificación dentro de
-   la plataforma, nunca a una lista recalculada aparte. El backend
-   (`solicitudes.controller.js::crear`) llama
-   `solicitudesQueries.destinatariosDe(idProyecto)` **una sola vez** y
-   reusa ese mismo resultado para los dos canales: crea la
-   notificación de cada destinatario y, además, devuelve esa misma
-   lista (sin el propio solicitante) como `destinatarios` en la
-   respuesta del `POST` — si las dos se calcularan por separado,
-   acabarían divergiendo. El frontend solo itera esa lista, sin volver
-   a decidir quién debería enterarse.
-   - **Puede disparar varios correos desde una sola solicitud** — uno
-     por destinatario, todos desde el navegador de quien solicita.
-   - **Orden de guardado invertido respecto al correo**: la solicitud
-     y su notificación dentro de la plataforma ya quedaron guardadas
-     ANTES de intentar el correo — si el envío falla, o si
-     `destinatarios` viene vacío, se registra (`console.info`/
-     `console.error` según el caso) y se sigue sin tronar; nunca al
-     revés.
-   - **Cuota de EmailJS (plan gratuito, límite mensual de envíos)**:
-     `destinatariosDe` resuelve, por diseño (ver el comentario de la
-     función en `solicitudes.queries.js`), un conjunto deliberadamente
-     chico — responsables/administrador del proyecto (nivel proyecto,
-     `estado='aceptada'`) + personal con rol `direccion` que comparte
-     área con ellos + el creador del proyecto, solo como respaldo si
-     no hay ningún responsable. En los datos de prueba disponibles
-     (entorno de desarrollo, no producción) esto dio **2 destinatarios
-     por proyecto** (1 responsable/administrador + 1 persona de
-     dirección de la misma área). Es un dato de un entorno sparse, no
-     una medición real de producción — pero el diseño de la consulta
-     hace improbable que el típico sea alto: casi siempre es 1-2
-     responsables a nivel proyecto (muchos responsables reales viven a
-     nivel etapa/nodo, vía `nodo_miembros`, fuera de este cálculo) más,
-     como mucho, 1 persona de dirección por área compartida — rango
-     esperado de **1 a 3-4 destinatarios por solicitud** en la
-     mayoría de los casos, salvo un proyecto con varios responsables
-     de distintas áreas. No agota la cuota gratuita de EmailJS salvo
-     un volumen de solicitudes inusualmente alto.
+   `solicitudes.controller.js::crear()`, en el mismo bucle que ya
+   recorre `solicitudesQueries.destinatariosDe(idProyecto)` para la
+   notificación dentro de la plataforma: por cada destinatario (sin el
+   propio solicitante) se crea la notificación y, si tiene correo
+   registrado, se manda el aviso — un solo cálculo de destinatarios
+   para los dos canales, ahora en el mismo lugar, no repartido entre
+   backend y frontend. El `POST` ya no devuelve `destinatarios` en la
+   respuesta: nada en el frontend lo necesita.
+
+**Simplificación aceptada en el alta masiva a varios nodos a la vez**
+(`GestorUsuariosProyecto.jsx::ModalInvitar::handleInvitar`, alcance
+`'nodos'`): antes, el frontend armaba un solo correo resumido para
+todo el lote después de que las llamadas `Promise.all` terminaban; con
+el envío en el backend, cada llamada a `agregarMiembroNodo` dispara su
+propio correo de forma independiente — un correo por nodo en vez de
+uno por lote. Se acepta como más simple y más correcto por nodo, en
+vez de reconstruir ese resumen del lado del servidor.
+
+Ya no hay límite de cuota que vigilar (la cuenta gratuita de EmailJS
+quedó atrás): el relevo SMTP es del ambiente, y un volumen alto de
+solicitudes es, como mucho, un problema de ese relevo, no de un plan
+gratuito con tope mensual.
 
 #### 15.2.4 El hueco que quedó abierto en la v1: el cambio de función ahora avisa, en los dos canales
 
@@ -1329,8 +1419,9 @@ casos:
   reusado para el aviso de transferencia de administración, sección
   15.1) con el mensaje correcto: *"{quien} cambió tu función en {el
   proyecto/la etapa "X"}. Ahora eres {etiqueta}."* La respuesta HTTP
-  incluye `cambio_rol: true`, que el frontend usa para disparar el
-  correo de la situación "Cambio de función" (15.2.3, punto 4).
+  incluye `cambio_rol: true`; el mismo booleano que decide, en el
+  propio controlador, si el correo que se manda es el de "Cambio de
+  función" (15.2.3, punto 4) en vez de el de asignación.
 - **Sin fila previa, o todavía PENDIENTE de aceptar** → sigue siendo
   una invitación, comportamiento sin cambios (`notificarNuevoMiembro`,
   "te invitó a participar..."); `cambio_rol: false`.
@@ -1338,12 +1429,12 @@ casos:
   registra bitácora; `cambio_rol: false`.
 
 **La etiqueta en ambos canales es la misma, y es la visible, nunca el
-valor crudo** — nuevo módulo compartido
-`backend/src/utils/etiquetas-funcion.js`
+valor crudo** — `backend/src/utils/etiquetas-funcion.js`
 (`{ captura: 'Colaborador', responsable: 'Responsable', lectura: 'Solo
-lectura' }`, espejo exacto de `ETIQUETA_FUNCION_CORREO` en
-`correoAsignacion.js` del lado del frontend) — un correo o una
-notificación que dijeran "ahora eres captura" no se entienden. Nota de
+lectura' }`), espejo exacto de `correoTextos.etiquetaFuncion` (15.2.2,
+el mismo backend, ya no hay un lado del frontend que repita el mapa) —
+un correo o una notificación que dijeran "ahora eres captura" no se
+entienden. Nota de
 vocabulario: aquí es **"Solo lectura"**, no "Invitado" (la etiqueta que
 sigue usando el `<select>` de función en pantalla, sin cambios, ver
 13.6) — "ahora eres Invitado" en un correo suena a que te invitaron a
@@ -1354,21 +1445,26 @@ Pruebas: `backend/src/__tests__/agregar-miembro-cambio-funcion.test.js`
 y `nodo-miembros-cambio-funcion.test.js` — los 3 casos de arriba, en
 ambos niveles.
 
-#### 15.2.5 Limitación conocida: el correo es de mejor esfuerzo, no garantizado
+#### 15.2.5 La limitación de la v2 queda resuelta: el correo ya no depende del navegador
 
-El envío ocurre en el navegador de quien asigna/acepta/cambia la
-función (`@emailjs/browser`, igual que el correo de invitación) —
-nunca desde el backend. Si esa persona cierra la pestaña de inmediato
-después de la acción, el correo puede no llegar a salir. Esto es
-aceptado como limitación conocida, no un bug: cambiarlo implicaría
-mover el envío al servidor, que no es el alcance de esta ronda.
+La v2 de esta sección documentaba una limitación conocida: el envío
+ocurría en el navegador de quien asignaba/aceptaba/cambiaba la función
+(`@emailjs/browser`), así que si esa persona cerraba la pestaña de
+inmediato, el correo podía no salir. Con el envío en el backend
+(15.2.1), eso deja de ser una limitación: el correo se intenta en el
+mismo proceso que guarda el cambio, sin depender de que ninguna
+pestaña siga abierta. Lo que sí puede fallar ahora es el relevo SMTP
+en sí (inalcanzable, credenciales incorrectas) — y ese fallo queda en
+el log del servidor con destinatario y motivo, nunca silencioso y
+nunca bloqueando la operación que lo originó.
 
-Por eso la NOTIFICACIÓN dentro de la plataforma (`crearNotificacion`,
-escrita por el backend en la misma petición que aplica el cambio) es
-la que de verdad es confiable, y nunca depende de que el navegador de
-quien actúa siga abierto. El correo es un aviso adicional de mejor
-esfuerzo — toda asignación/aceptación/cambio de función/solicitud de
-participación registra ambos, nunca solo el correo.
+La NOTIFICACIÓN dentro de la plataforma (`crearNotificacion`, escrita
+por el backend en la misma petición que aplica el cambio) sigue siendo
+el canal que nunca falla por un problema de correo — toda
+asignación/aceptación/cambio de función/solicitud de participación
+sigue registrando ambos, nunca solo el correo, pero ahora por
+consistencia de diseño (dos avisos independientes) y no porque uno de
+los dos sea menos confiable que el otro.
 
 ### 15.3 Verificación pedida: `GET /proyectos/:id/exportar`
 
@@ -1663,3 +1759,73 @@ esté activo la pantalla reemplaza por completo el panel de
 resumen+filtros+lista por un aviso ("No se pudieron cargar las
 actividades... intenta de nuevo") con un botón "Reintentar" que vuelve
 a llamar la misma función de carga — nunca un tablero de ceros.
+
+## 17. Jerarquía de dos niveles: `direccion` (Dirección de Área) y `direccion_general` (Dirección General) — paso 15 DGTIC
+
+Jerarquía institucional: una Dirección General (`direcciones_generales`)
+contiene varias Direcciones de Área (`direcciones_area.id_dg`).
+`direccion_general` es el nivel de arriba — ve todas las áreas de su DG;
+`direccion` es el nivel de abajo — ve solo su propia área, nunca las
+otras áreas de la misma DG. Ninguno de los dos gana edición automática
+por el bono: para capturar, los dos necesitan participación real, igual
+que cualquier otro rol (sección 9.1).
+
+Ambos roles se resuelven en los mismos dos lugares, por los mismos dos
+motivos de siempre (sección 9.1):
+
+- `utils/alcanceProyectos.js::alcanceProyectosUsuario` — vistas
+  personalizadas (Tablero, mapas, Mis indicadores, Documentos):
+  `direccion` usa `proyectosDeSuArea(id_direccion_area)`;
+  `direccion_general` usa `proyectosDeLaDG(id_dg)`.
+- `utils/funcion-efectiva.js::funcionEfectivaEnProyecto` — vías
+  `direccion_area` (compara `proyectos.id_direccion_area_lider` contra
+  `usuario.id_direccion_area`) y `direccion_general_dg` (compara
+  `proyectos.id_dg_lider` contra `usuario.id_dg`), sección 2.1, ambas
+  topadas en `lectura`, nunca edición automática. De ahí heredan
+  automáticamente el resto de pantallas que ya dependen de
+  `funcionEfectivaEnProyecto`/`EnNodo` sin tocarlas: Seguimiento e
+  Indicadores de un proyecto (abiertos a cualquier interno desde antes,
+  sección 5), y Comentarios/Documentos/Riesgos/Bitácora/Actividad
+  (contenido de trabajo, sección 5.1 — redactado o bloqueado según el
+  mismo criterio de participación que ya aplica a cualquier otro rol).
+
+**Migración 090**: amplía el `CHECK` de `usuarios.rol` a seis valores.
+Los campos `id_dg`/`id_direccion_area` de `usuarios` ya existían desde
+la migración 001 — no hizo falta ninguna migración de datos para este
+paso, en ninguna de las dos piezas (rol nuevo o acotamiento del
+existente): asignar/reasignar un rol de dirección a una cuenta es una
+operación normal del panel de administración.
+
+**Panel de administración**: `AdminCatalogos.jsx` exige la Dirección de
+Área al asignar `direccion` y la Dirección General al asignar
+`direccion_general` — sin ese dato no se puede guardar la cuenta, con
+un mensaje explícito de por qué se pide (`errorAlcanceRol`,
+`admin.controller.js`, validado tanto al crear como al editar un
+usuario, contra el estado final resultante de combinar el cuerpo de la
+petición con lo que ya había en la base). Evita crear o dejar, sin
+querer, una cuenta de dirección sin el campo que necesita su bono —
+antes de esta validación era posible, y esa persona pasaba a ver cero
+proyectos de más sin que nada en el panel explicara por qué.
+
+**Bug de paso, corregido por quedar directamente al lado de lo que se
+estaba tocando**: `frontend/src/utils/funcionProyecto.js` y
+`frontend/src/hooks/usePermisos.js` marcaban a `direccion` de la misma
+DG como `ATRIBUCION` ("tu cargo te permite editar este proyecto") en el
+cálculo optimista del lado del cliente — correcto hasta antes del paso
+14, incorrecto desde que el bono de dirección quedó topado en
+`lectura`. El servidor siempre mandó la respuesta correcta (nunca se
+pudo editar de verdad por esa vía), pero por un instante, antes de que
+la respuesta real llegara, el chip y los campos editables prometían
+algo que al usarlo fallaba. Ahora ambos marcan `SEGUIMIENTO`
+("consultas, no editas") para `direccion`/`direccion_general` sobre un
+proyecto que no es el suyo por participación directa, igual que ya
+hacía `ejecutivo` fuera de su DG.
+
+El bono para resolver solicitudes de participación (`porBonoDireccion`,
+sección 13.4) vive fuera de `funcionEfectiva` y de `alcanceProyectos.js`
+— es código propio de `solicitudes.controller.js`/
+`solicitudes.queries.js` — pero sigue el mismo nivel que el resto de la
+plataforma: `direccion` por su propia Dirección de Área
+(`solicitud.id_direccion_area_lider === usuario.id_direccion_area`),
+`direccion_general` por toda su Dirección General
+(`solicitud.id_dg_lider === usuario.id_dg`).

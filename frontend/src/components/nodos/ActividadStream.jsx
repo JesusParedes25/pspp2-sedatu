@@ -11,7 +11,7 @@
  *            indicadores, que solo tienen sentido agregados a nivel
  *            proyecto, en Bitácora.
  *
- * MINI-CLASE: por qué se agrupan varias filas en una sola entrada de
+ * NOTA TÉCNICA: por qué se agrupan varias filas en una sola entrada de
  * historial en otros lugares (ModalRegistrarAvance.jsx)
  * ─────────────────────────────────────────────────────────────────
  * "Registrar avance" (ver ModalRegistrarAvance) guarda Estatus + Avance
@@ -28,7 +28,10 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { Paperclip, Send, Loader2, X, FileText, Upload, Link2 } from 'lucide-react';
 import * as actividadApi from '../../api/actividad';
-import * as evidenciasApi from '../../api/evidencias';
+import * as archivosApi from '../../api/archivos';
+import { useDescargaArchivo } from '../../hooks/useDescargaArchivo';
+import { mensajeDeError } from '../../api/transferencias';
+import ProgresoSubida from '../common/ProgresoSubida';
 import * as riesgosApi from '../../api/riesgos';
 import FilePreviewModal from '../evidencias/FilePreviewModal';
 import ModalRiesgo from '../riesgos/ModalRiesgo';
@@ -41,10 +44,11 @@ import { useUI } from '../../context/UIContext';
 // evidencia del modelo viejo (trae metadata.evidencia_id), o un link externo
 // (metadata.tipo_medio === 'link') — cada uno resuelve su URL de descarga
 // distinto, y solo el primero (evidencia vieja) trae categoría de verdad.
-function urlArchivo(item) {
-  if (item.metadata?.tipo_medio === 'link') return item.archivo_url;
-  if (item.metadata?.evidencia_id) return evidenciasApi.obtenerUrlDescarga(item.metadata.evidencia_id);
-  return actividadApi.obtenerUrlDescargaActividad(item.id);
+// Devuelve la `fuente` de api/archivos.js (null para un link externo).
+function fuenteArchivo(item) {
+  if (item.metadata?.tipo_medio === 'link') return null;
+  if (item.metadata?.evidencia_id) return archivosApi.fuenteEvidencia(item.metadata.evidencia_id);
+  return archivosApi.fuenteActividad(item.id);
 }
 
 const TIPOS_AGRUPABLES = new Set(['cambio_avance', 'cambio_estatus', 'estatus_cualitativo', 'comentario']);
@@ -52,7 +56,7 @@ const VENTANA_AGRUPACION_MS = 15000;
 
 // Junta filas del mismo autor, de tipos agrupables, separadas por menos de
 // VENTANA_AGRUPACION_MS, en una sola tarjeta — usada hoy por el historial
-// de ModalRegistrarAvance.jsx (ver mini-clase arriba), no por esta pantalla.
+// de ModalRegistrarAvance.jsx (ver nota técnica arriba), no por esta pantalla.
 export function agruparParaLinea(items) {
   const grupos = [];
   for (const item of items) {
@@ -83,8 +87,9 @@ export function agruparParaLinea(items) {
 // Quien no fue invitado lee el stream pero no escribe en él; el servidor
 // aplica la misma regla en POST /comentarios y en las evidencias, así que
 // sin esto el compositor existía y la petición fallaba con 403.
-export default function ActividadStream({ tipo, id, titulo, soloLectura = false, onCambiado, riesgoIdInicial, onRiesgoConsumido }) {
+export default function ActividadStream({ tipo, id, titulo, proyectoId, soloLectura = false, onCambiado, riesgoIdInicial, onRiesgoConsumido }) {
   const { mostrarToast } = useUI();
+  const { descargar, descargando } = useDescargaArchivo();
   const [items, setItems] = useState([]);
   const [cargando, setCargando] = useState(true);
   const [texto, setTexto] = useState('');
@@ -140,7 +145,9 @@ export default function ActividadStream({ tipo, id, titulo, soloLectura = false,
     const raw = evento.raw;
     if (raw.tipo_evento === 'archivo') { setDetalleItem(raw); return; }
     if (raw.tipo_evento === 'riesgo' && raw.metadata?.riesgo_id && !soloLectura) {
-      abrirRiesgo(raw.metadata.riesgo_id);
+      // Evita una segunda carga mientras la primera (misma fila u otra)
+      // todavía no resuelve.
+      if (!cargandoRiesgo) abrirRiesgo(raw.metadata.riesgo_id);
       return;
     }
     setHoveredId(evento.id);
@@ -156,13 +163,27 @@ export default function ActividadStream({ tipo, id, titulo, soloLectura = false,
     });
   }
 
+  // Antes el error de esta subida no tenía catch: solo quedaba en la
+  // consola del navegador y el usuario no se enteraba de que falló.
+  const [subida, setSubida] = useState(null); // { nombre, fraccion }
   function adjuntar(e) {
-    const archivo = e.target.files?.[0];
+    const input = e.target;
+    const archivo = input.files?.[0];
     if (!archivo) return;
     ejecutar(async () => {
-      await actividadApi.adjuntarArchivo(tipo, id, archivo);
-      cargar();
-    }).finally(() => { e.target.value = ''; });
+      setSubida({ nombre: archivo.name, fraccion: 0 });
+      try {
+        await actividadApi.adjuntarArchivo(tipo, id, archivo, {
+          onProgreso: (fraccion) => setSubida({ nombre: archivo.name, fraccion }),
+        });
+        cargar();
+      } catch (err) {
+        console.error('Error adjuntando archivo:', err);
+        mostrarToast(`No se pudo subir «${archivo.name}». ${mensajeDeError(err, 'Inténtalo de nuevo.')}`, 'error');
+      } finally {
+        setSubida(null);
+      }
+    }).finally(() => { input.value = ''; });
   }
 
   // Un riesgo reportado desde una tarea (sin riesgo_id) vive solo en
@@ -205,6 +226,7 @@ export default function ActividadStream({ tipo, id, titulo, soloLectura = false,
       )}
 
       {/* Composer */}
+      {subida && <ProgresoSubida nombre={subida.nombre} fraccion={subida.fraccion} className="mt-3" />}
       {soloLectura ? (
         <p className="text-[11px] text-gray-400 italic mt-3 pt-3 border-t border-gray-100">
           Solo consulta. Para comentar o adjuntar aquí necesitas participar en este proyecto.
@@ -234,7 +256,7 @@ export default function ActividadStream({ tipo, id, titulo, soloLectura = false,
         const categoria = detalleItem.metadata?.categoria;
         const notas = detalleItem.metadata?.notas;
         return (
-          <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/40" onClick={() => setDetalleItem(null)}>
+          <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/40">
             <div className="bg-white rounded-xl shadow-2xl w-[90vw] max-w-md" onClick={e => e.stopPropagation()}>
               <div className="flex items-center justify-between px-4 py-3 border-b border-gray-100">
                 <span className="text-sm font-semibold text-gray-800">Detalle del archivo</span>
@@ -281,10 +303,10 @@ export default function ActividadStream({ tipo, id, titulo, soloLectura = false,
                         className="flex items-center gap-1 px-3 py-1.5 bg-guinda-600 text-white text-xs rounded-lg hover:bg-guinda-700">
                         <FileText size={12} /> Vista previa
                       </button>
-                      <a href={urlArchivo(detalleItem)} target="_blank" rel="noreferrer"
-                        className="flex items-center gap-1 px-3 py-1.5 border border-gray-300 text-gray-700 text-xs rounded-lg hover:bg-gray-50">
+                      <button type="button" onClick={() => descargar(fuenteArchivo(detalleItem))} disabled={descargando}
+                        className="flex items-center gap-1 px-3 py-1.5 border border-gray-300 text-gray-700 text-xs rounded-lg hover:bg-gray-50 disabled:opacity-60">
                         <Upload size={12} className="rotate-180" /> Descargar
-                      </a>
+                      </button>
                     </>
                   )}
                 </div>
@@ -302,7 +324,7 @@ export default function ActividadStream({ tipo, id, titulo, soloLectura = false,
             tipo_medio: previewItem.metadata?.tipo_medio,
             url: previewItem.metadata?.tipo_medio === 'link' ? previewItem.archivo_url : undefined,
           }}
-          urlOverride={previewItem.metadata?.tipo_medio === 'link' ? undefined : urlArchivo(previewItem)}
+          fuente={fuenteArchivo(previewItem) || undefined}
           onClose={() => setPreviewItem(null)}
         />
       )}
@@ -316,6 +338,7 @@ export default function ActividadStream({ tipo, id, titulo, soloLectura = false,
           riesgo={riesgoAbierto}
           entidadTipo={riesgoAbierto.entidad_tipo}
           entidadId={riesgoAbierto.entidad_id}
+          proyectoId={proyectoId}
           onGuardar={guardarRiesgo}
           onCerrar={() => setRiesgoAbierto(null)}
         />

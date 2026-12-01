@@ -5,6 +5,7 @@
 const aportacionesQueries = require('../db/queries/aportaciones.queries');
 const pool = require('../db/pool');
 const { registrarActividad } = require('../utils/actividad-log');
+const { registrarAuditoria } = require('../utils/auditoria');
 
 // Resuelve id_proyecto/nombre del indicador dueño de una aportación —
 // necesario para la bitácora (actividad_log requiere id_proyecto), ya
@@ -51,36 +52,34 @@ async function listarPorNodo(req, res, next) {
 // POST /indicadores/:id/aportaciones
 async function crear(req, res, next) {
   try {
-    const { tipo_nodo, id_nodo, valor_aportacion, modo, id_categoria, permitir_cero } = req.body;
+    const { tipo_nodo, id_nodo, valor_aportacion, modo } = req.body;
 
-    // Un monto vacío/0 antes se aceptaba sin más (`?? 0` solo cubre
-    // undefined/null) — ahora hace falta un monto real, salvo que el
-    // llamador pida explícitamente permitir_cero (caso legítimo: el
-    // checkbox de vincular en Seguimiento crea la aportación en 0 a
-    // propósito y deja ajustar el monto justo al lado).
+    // Vincular con 0 ("ajusto el monto después") se permitía antes con
+    // un escape hatch (`permitir_cero`) — un nodo quedaba Completada sin
+    // que el indicador se moviera un solo número, y nada avisaba que
+    // faltaba por capturar. Ya no: toda vinculación nueva exige un monto
+    // real desde el momento en que se crea.
     const monto = valor_aportacion === '' || valor_aportacion == null ? 0 : Number(valor_aportacion);
-    if (!permitir_cero && (!Number.isFinite(monto) || monto <= 0)) {
+    if (!Number.isFinite(monto) || monto <= 0) {
       const err = new Error('Indica cuánto aporta este nodo antes de vincularlo');
       err.statusCode = 400;
       err.codigo = 'MONTO_REQUERIDO';
       throw err;
     }
 
-    await aportacionesQueries.validarCategoriaAportacion(req.params.id, id_categoria || null);
     const datos = {
       id_indicador: req.params.id,
       id_etapa: tipo_nodo === 'etapa' ? id_nodo : null,
       id_accion: tipo_nodo === 'accion' ? id_nodo : null,
       id_tarea: tipo_nodo === 'tarea' ? id_nodo : null,
-      id_categoria: id_categoria || null,
       aportacion: monto,
-      modo: modo || 'proporcional',
+      modo: modo || 'al_concluir',
     };
     const aportacion = await aportacionesQueries.crear(datos);
-    // Recalcular de inmediato: si el nodo elegido ya estaba Completada (o
+    // Procesar de inmediato: si el nodo elegido ya estaba Completada (o
     // ya tenía avance, en modo proporcional), sin esto el indicador se
-    // queda en 0 hasta el próximo cambio de estado de cualquier otro nodo.
-    await aportacionesQueries.recalcularUnIndicador(aportacion.id_indicador);
+    // queda en 0 hasta el próximo cambio de estado/avance de ese nodo.
+    await aportacionesQueries.procesarCambioNodo(tipo_nodo, id_nodo, { idUsuario: req.usuario?.id });
 
     const ind = await proyectoDelIndicador(aportacion.id_indicador);
     if (ind) {
@@ -96,6 +95,10 @@ async function crear(req, res, next) {
         entidad_id: aportacion.id_indicador,
       });
     }
+    await registrarAuditoria({
+      tabla: 'indicador_aportaciones', registroId: aportacion.id, campoModificado: 'fila',
+      valorNuevo: aportacion, operacion: 'INSERT', idUsuario: req.usuario?.id || null
+    });
 
     res.status(201).json({ datos: aportacion, mensaje: 'Aportación creada' });
   } catch (err) {
@@ -110,21 +113,37 @@ async function crear(req, res, next) {
 async function actualizar(req, res, next) {
   try {
     const mapped = {};
-    if (req.body.valor_aportacion !== undefined) mapped.aportacion = req.body.valor_aportacion;
-    if (req.body.modo !== undefined) mapped.modo = req.body.modo;
-    if (req.body.id_categoria !== undefined) {
-      const idIndicador = await aportacionesQueries.obtenerIndicadorDeAportacion(req.params.id);
-      if (!idIndicador) return res.status(404).json({ error: true, mensaje: 'Aportación no encontrada' });
-      await aportacionesQueries.validarCategoriaAportacion(idIndicador, req.body.id_categoria || null);
-      mapped.id_categoria = req.body.id_categoria || null;
+    if (req.body.valor_aportacion !== undefined) {
+      const monto = Number(req.body.valor_aportacion);
+      if (!Number.isFinite(monto) || monto <= 0) {
+        const err = new Error('La cantidad debe ser mayor que 0');
+        err.statusCode = 400;
+        err.codigo = 'MONTO_REQUERIDO';
+        throw err;
+      }
+      mapped.aportacion = monto;
     }
+    if (req.body.modo !== undefined) mapped.modo = req.body.modo;
+
+    // Fotografía ANTES del UPDATE — sin esto no hay "anterior" que
+    // auditar, solo el título genérico que ya daba actividad_log.
+    const antes = await aportacionesQueries.obtenerConNodo(req.params.id);
+
     const aportacion = await aportacionesQueries.actualizar(req.params.id, mapped);
     if (!aportacion) return res.status(404).json({ error: true, mensaje: 'Aportación no encontrada' });
-    await aportacionesQueries.recalcularUnIndicador(aportacion.id_indicador);
+
+    // Cambiar el monto o el modo declarado puede dejar el acumulado
+    // desalineado del nuevo objetivo (ej. subir la aportación de un nodo
+    // ya completado) — se corrige con el mismo cálculo de siempre.
+    const conNodo = await aportacionesQueries.obtenerConNodo(aportacion.id);
+    const tipoNodo = conNodo?.id_etapa ? 'etapa' : conNodo?.id_tarea ? 'tarea' : conNodo?.id_accion ? 'accion' : null;
+    const idNodo = conNodo?.id_etapa || conNodo?.id_accion || conNodo?.id_tarea || null;
+    if (tipoNodo && idNodo) {
+      await aportacionesQueries.procesarCambioNodo(tipoNodo, idNodo, { idUsuario: req.usuario?.id });
+    }
 
     const ind = await proyectoDelIndicador(aportacion.id_indicador);
     if (ind) {
-      const conNodo = await aportacionesQueries.obtenerConNodo(aportacion.id);
       const nodo = conNodo && describirNodoAportacion(conNodo);
       await registrarActividad({
         id_proyecto: ind.id_proyecto,
@@ -134,6 +153,14 @@ async function actualizar(req, res, next) {
         descripcion: nodo ? `Se editó la aportación de ${nodo} a este indicador.` : null,
         entidad_tipo: 'Indicador',
         entidad_id: aportacion.id_indicador,
+      });
+    }
+    if (antes) {
+      await registrarAuditoria({
+        tabla: 'indicador_aportaciones', registroId: aportacion.id, campoModificado: 'ficha',
+        valorAnterior: { aportacion: antes.aportacion, modo: antes.modo },
+        valorNuevo: { aportacion: aportacion.aportacion, modo: aportacion.modo },
+        operacion: 'UPDATE', idUsuario: req.usuario?.id || null
       });
     }
 
@@ -155,7 +182,9 @@ async function eliminar(req, res, next) {
 
     const resultado = await aportacionesQueries.eliminar(req.params.id);
     if (!resultado) return res.status(404).json({ error: true, mensaje: 'Aportación no encontrada' });
-    await aportacionesQueries.recalcularUnIndicador(antes.id_indicador);
+    // Desvincular el nodo no deshace los movimientos que ya generó — son
+    // historia capturada, no se recalcula ni se pierde nada (valor_actual
+    // ya es la suma del historial, y el historial no cambia aquí).
 
     if (ind) {
       await registrarActividad({
@@ -168,6 +197,10 @@ async function eliminar(req, res, next) {
         entidad_id: antes.id_indicador,
       });
     }
+    await registrarAuditoria({
+      tabla: 'indicador_aportaciones', registroId: antes.id, campoModificado: 'fila',
+      valorAnterior: antes, operacion: 'DELETE', idUsuario: req.usuario?.id || null
+    });
 
     res.json({ mensaje: 'Aportación eliminada' });
   } catch (err) { next(err); }

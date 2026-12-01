@@ -3,7 +3,7 @@
  * PROPÓSITO: Modal completo para editar todos los campos de un proyecto,
  *            incluyendo indicadores propios (crear/editar/eliminar) y etiquetas.
  *
- * MINI-CLASE: Edición completa de proyecto
+ * NOTA TÉCNICA: Edición completa de proyecto
  * ─────────────────────────────────────────────────────────────────
  * Pre-carga todos los campos del proyecto existente. Permite modificar
  * información general, clasificación, DG líder, programa, fechas,
@@ -13,6 +13,7 @@
  */
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { X, Plus, Trash2, ChevronDown, ChevronUp, ImagePlus } from 'lucide-react';
+import { mensajeDeError } from '../../api/transferencias';
 import * as catalogosApi from '../../api/catalogos';
 import * as proyectosApi from '../../api/proyectos';
 import * as indicadoresApi from '../../api/indicadores';
@@ -42,7 +43,7 @@ export default function ModalEditarProyecto({ proyecto, onCerrar, onGuardado }) 
   const [cargando, setCargando]             = useState(true);
   const [mostrarCatalogoInd, setMostrarCatalogoInd] = useState(false);
   const [imagenPortada, setImagenPortada]   = useState(null);
-  const [previewPortada, setPreviewPortada] = useState(proyecto.imagen_url || null);
+  const [previewPortada, setPreviewPortada] = useState(proyectosApi.urlImagenProyecto(proyecto));
   const [estructuraEtapas, setEstructuraEtapas] = useState([]);
   const [accionesPorEtapa, setAccionesPorEtapa] = useState({});
   const [etapaExpandida, setEtapaExpandida] = useState(null);
@@ -218,10 +219,6 @@ export default function ModalEditarProyecto({ proyecto, onCerrar, onGuardado }) 
     setMostrarCatalogoInd(false);
   }
 
-  function agregarIndicador() {
-    setDatos(prev => ({ ...prev, indicadores: [...prev.indicadores, INDICADOR_NUEVO()] }));
-  }
-
   function actualizarIndicador(key, patch) {
     setDatos(prev => ({
       ...prev,
@@ -287,7 +284,7 @@ export default function ModalEditarProyecto({ proyecto, onCerrar, onGuardado }) 
       onGuardado && onGuardado();
       onCerrar();
     } catch (err) {
-      mostrarToast(err.response?.data?.mensaje || 'Error al guardar el proyecto', 'error');
+      mostrarToast(mensajeDeError(err, 'Error al guardar el proyecto.'), 'error');
     }
   });
 
@@ -402,14 +399,14 @@ export default function ModalEditarProyecto({ proyecto, onCerrar, onGuardado }) 
                   onChange={e => setDatos(prev => ({ ...prev, id_dg_lider: e.target.value, id_direccion_area_lider: '' }))}
                   className="input-base">
                   <option value="">Seleccionar DG…</option>
-                  {dgs.map(dg => <option key={dg.id} value={dg.id}>{dg.siglas} — {dg.nombre}</option>)}
+                  {dgs.map(dg => <option key={dg.id} value={dg.id}>{dg.siglas} ({dg.nombre})</option>)}
                 </select>
               </div>
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Dirección de área líder</label>
                 <select value={datos.id_direccion_area_lider} onChange={e => actualizar('id_direccion_area_lider', e.target.value)} className="input-base">
                   <option value="">Sin especificar</option>
-                  {dasFiltradas.map(da => <option key={da.id} value={da.id}>{da.siglas} — {da.nombre}</option>)}
+                  {dasFiltradas.map(da => <option key={da.id} value={da.id}>{da.siglas} ({da.nombre})</option>)}
                 </select>
               </div>
               <div>
@@ -425,11 +422,11 @@ export default function ModalEditarProyecto({ proyecto, onCerrar, onGuardado }) 
                       <>
                         {relacionados.length > 0 && (
                           <optgroup label={`Programas de ${siglas}`}>
-                            {relacionados.map(p => <option key={p.id} value={p.id}>{p.clave} — {p.nombre}</option>)}
+                            {relacionados.map(p => <option key={p.id} value={p.id}>{p.clave} ({p.nombre})</option>)}
                           </optgroup>
                         )}
                         <optgroup label={relacionados.length > 0 ? 'Otros programas' : 'Programas presupuestarios'}>
-                          {otros.map(p => <option key={p.id} value={p.id}>{p.clave} — {p.nombre}</option>)}
+                          {otros.map(p => <option key={p.id} value={p.id}>{p.clave} ({p.nombre})</option>)}
                         </optgroup>
                         {/* El programa del proyecto puede haberse desactivado
                             desde el panel: ya no viene en la lista, pero el
@@ -438,7 +435,7 @@ export default function ModalEditarProyecto({ proyecto, onCerrar, onGuardado }) 
                         {datos.id_programa && !programas.some(p => String(p.id) === String(datos.id_programa)) && (
                           <optgroup label="Programa actual (ya no se ofrece)">
                             <option value={datos.id_programa}>
-                              {proyecto?.programa_clave ? `${proyecto.programa_clave} — ` : ''}
+                              {proyecto?.programa_clave ? `${proyecto.programa_clave}: ` : ''}
                               {proyecto?.programa_nombre || 'Programa retirado del catálogo'}
                             </option>
                           </optgroup>
@@ -635,7 +632,7 @@ function FilaIndicador({ indicador, onCambio, onToggle, onEliminar }) {
           </span>
           {indicador.meta_global && (
             <span className="text-xs text-gray-400 flex-shrink-0">
-              — meta: {Number(indicador.meta_global).toLocaleString()} {etiquetaUnidad}
+              Meta: {Number(indicador.meta_global).toLocaleString()} {etiquetaUnidad}
             </span>
           )}
         </div>

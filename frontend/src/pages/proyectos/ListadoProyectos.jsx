@@ -6,7 +6,7 @@
  *            carteras — un proyecto sin cartera se ve únicamente en
  *            "Todos los proyectos").
  *
- * MINI-CLASE: Paginación del lado del servidor
+ * NOTA TÉCNICA: Paginación del lado del servidor
  * ─────────────────────────────────────────────────────────────────
  * La paginación se hace en el servidor (LIMIT/OFFSET en SQL) para
  * no cargar todos los proyectos a la vez. El frontend envía los
@@ -16,7 +16,7 @@
  * paginación para consultas eficientes.
  * ─────────────────────────────────────────────────────────────────
  *
- * MINI-CLASE: Vista recordada en localStorage + URL
+ * NOTA TÉCNICA: Vista recordada en localStorage + URL
  * ─────────────────────────────────────────────────────────────────
  * El modo de vista (identificador interno 'agrupado'/'todos', sin
  * relación con el orden en que se muestran los botones) se guarda en
@@ -69,12 +69,12 @@ export default function ListadoProyectos() {
       {/* Header */}
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">Proyectos</h1>
+          <h1 className="text-2xl font-bold text-gray-900">Seguimiento de proyectos</h1>
         </div>
         <div className="flex items-center gap-3">
           {usuario && (
             <span className="text-xs px-2 py-1 rounded-full bg-guinda-50 text-guinda-600 font-medium">
-              {usuario.rol}{usuario.dg_siglas ? ` — ${usuario.dg_siglas}` : ''}
+              {usuario.rol}{usuario.dg_siglas ? ` (${usuario.dg_siglas})` : ''}
             </span>
           )}
           {puedeCrearProyecto && (

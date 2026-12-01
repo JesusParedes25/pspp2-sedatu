@@ -13,19 +13,39 @@
 │  :5173      │     │  :3000      │     │  :5432          │
 └─────────────┘     └──────┬──────┘     └─────────────────┘
                            │
-                    ┌──────┴──────┐
-                    │             │
-              ┌─────▼─────┐ ┌────▼──────┐
-              │   MinIO   │ │ GeoServer │
-              │  :9000    │ │  :8080    │
-              │  :9001    │ │           │
-              └───────────┘ └───────────┘
+                     ┌─────▼─────┐
+                     │   MinIO   │
+                     │  :9000    │
+                     │  :9001    │
+                     └───────────┘
 ```
 
-## Requisitos
+## Dos caminos de despliegue
+
+El código y el comportamiento de la plataforma son los mismos en los
+dos; lo que cambia es cómo se instalan y conectan las piezas.
+
+- **Docker** (el que describe el resto de este documento, y el que usa
+  producción hoy): `docker-compose.prod.yml` en la raíz del repositorio.
+  Usarlo cuando quien opera la infraestructura ya trabaja con Docker.
+- **Nativo, sin Docker** (`deploy/`): systemd para el backend, nginx
+  sirviendo el frontend compilado directamente sobre el sistema
+  operativo. Usarlo cuando la infraestructura que recibe la plataforma
+  no opera Docker. Ver `deploy/README.md` para la guía completa,
+  probada de punta a punta en Rocky Linux 9.
+- **Modelo SEDATU / DGTIC** (`deploy/docker-compose.sedatu.yml`): solo
+  el backend en un contenedor con un único puerto publicado; base de
+  datos y almacén de objetos provistos por la institución; frontend
+  compilado y servido de forma nativa por el nginx institucional. Ver
+  la sección "Modelo SEDATU" de `deploy/README.md`.
+
+Los caminos conviven: ninguno depende de que el otro no exista, y
+ningún archivo de uno se mueve ni se borra por tener el otro.
+
+## Requisitos (despliegue con Docker)
 
 - Docker Engine 24+ y Docker Compose v2+
-- Puertos libres: **5173**, **3000**, **5432**, **9000**, **9001**, **8080**
+- Puertos libres: **5173**, **3000**, **5432**, **9000**, **9001**
 
 ## Inicio rápido
 
@@ -37,34 +57,76 @@ docker-compose up --build
 # Esperar ~30 segundos
 docker-compose exec backend npm run seed
 # Abrir http://localhost:5173
-# Email: jesus.paredes@sedatu.gob.mx | Password: demo2026
+# Email: usuario.demo@example.org | Password: demo2026
 ```
 
 ## Variables de entorno
 
+Dos grupos distintos: las que lee el backend en tiempo de ejecución
+(cambiarlas solo exige reiniciar el backend) y las que lee Vite solo al
+compilar el frontend (cambiarlas exige correr `npm run build` otra vez;
+tocarlas después de que `dist/` ya existe no tiene ningún efecto).
+
+### Ejecución del backend
+
+El `.env` de la raíz solo lo lee Docker Compose: una variable de esta
+tabla llega al backend en el VPS **solo si `docker-compose.prod.yml` la
+pasa**. Las que ese compose no pasa (`UPLOAD_TMP_DIR`,
+`UPLOAD_MAX_SIZE_MB`, `MINIO_PREFIX`, `BOLETO_ARCHIVO_TTL_SEGUNDOS`,
+`TIEMPO_MAXIMO_PETICION_SEGUNDOS`, `SUPERADMIN_NOMBRE`) rigen ahí con su
+valor por omisión. Cada línea de `.env.example` dice cuál es su caso.
+
 | Variable           | Descripción                                    | Obligatoria |
 |--------------------|------------------------------------------------|:-----------:|
+| `DB_HOST`          | Host de PostgreSQL. En Docker lo fija el compose (`postgres`) | ✅ (nativo) |
 | `DB_NAME`          | Nombre de la base de datos PostgreSQL          | ✅          |
 | `DB_USER`          | Usuario de PostgreSQL                          | ✅          |
 | `DB_PASSWORD`      | Contraseña de PostgreSQL                       | ✅          |
 | `DB_PORT`          | Puerto interno de PostgreSQL (normalmente `5432`) | ✅       |
-| `JWT_SECRET`       | Secreto para firmar tokens JWT (mín. 64 chars) | ✅          |
-| `JWT_EXPIRES_IN`   | Tiempo de expiración del token (ej: `8h`)      | ✅          |
+| `JWT_SECRET`       | Secreto para firmar tokens JWT (mín. 64 chars). También firma, por derivación, los boletos de descarga. Sin él el backend no arranca | ✅          |
+| `JWT_INACTIVIDAD_HORAS` | Vigencia del token por inactividad, en horas. Cada petición normal no la toca; el frontend llama a `POST /auth/renovar` ante actividad real (nunca el polling de fondo ni la conexión de notificaciones en tiempo real). Por omisión `8` | ❌ |
+| `JWT_SESION_MAX_HORAS` | Techo absoluto de la sesión, en horas desde el login (no desde la última renovación). Pasado este tiempo, `POST /auth/renovar` se niega y hay que volver a entrar — acota un token robado. Por omisión `72` | ❌ |
+| `BOLETO_ARCHIVO_TTL_SEGUNDOS` | Vigencia en segundos del boleto efímero para descargar un archivo (el token de sesión no va en URLs). Por omisión `60`, tope `900` | ❌ |
 | `SUPERADMIN_EMAIL` | Correo de la cuenta de superadministrador      | ✅          |
+| `SUPERADMIN_NOMBRE` | Nombre visible de esa cuenta. Por omisión `Usuario Administrador`. `docker-compose.prod.yml` no la pasa | ❌ |
 | `PASSWORD_USER`    | Contraseña de esa cuenta. **Se reaplica en cada arranque** | ✅ |
+| `MINIO_ENDPOINT`   | Host del almacén. Por omisión `minio`; en Docker lo fija el compose | ✅ (nativo) |
+| `MINIO_USE_SSL`    | `true` para hablar con el almacén por HTTPS; cualquier otro valor es HTTP. En Docker lo fija el compose (`false`) | ❌ |
 | `MINIO_USER`       | Usuario administrador de MinIO                 | ✅          |
 | `MINIO_PASSWORD`   | Contraseña de MinIO                            | ✅          |
 | `MINIO_BUCKET`     | Nombre del bucket para evidencias              | ✅          |
 | `MINIO_PORT`       | Puerto interno de MinIO (normalmente `9000`)   | ✅          |
-| `FRONTEND_URL`     | URL pública del frontend (links de activación) | ✅          |
-| `GEOSERVER_USER`   | Usuario admin de GeoServer (solo desarrollo)   | ✅          |
-| `GEOSERVER_PASSWORD` | Contraseña de GeoServer (solo desarrollo)    | ✅          |
-| `GEOSERVER_ADMIN_PASSWORD` | Contraseña de GeoServer (solo producción) | ✅       |
-| `SMTP_HOST`        | Servidor SMTP para correos                     | ❌          |
-| `SMTP_PORT`        | Puerto SMTP (por defecto 587)                  | ❌          |
-| `SMTP_USER`        | Usuario SMTP                                   | ❌          |
-| `SMTP_PASSWORD`    | Contraseña SMTP                                | ❌          |
-| `SMTP_FROM`        | Dirección de remitente                         | ❌          |
+| `MINIO_PREFIX`     | Prefijo que se antepone a toda clave de objeto para separar ambientes dentro de un mismo bucket (p. ej. `qa`, `prod`). Vacío = sin prefijo, igual que siempre | ❌ |
+| `UPLOAD_TMP_DIR`   | Carpeta donde el backend escribe el temporal de cada archivo subido antes de mandarlo a MinIO. Si no se define, usa una carpeta dentro del directorio temporal del sistema | ❌ |
+| `UPLOAD_MAX_SIZE_MB` | Tamaño máximo por archivo, en MB, para evidencias/imagen de proyecto/shapefile. Si no se define, el backend usa `200` | ❌ |
+| `TIEMPO_MAXIMO_PETICION_SEGUNDOS` | Tiempo máximo para que el backend reciba una petición completa (subidas lentas). Por omisión `3600`; Node trae 300 | ❌ |
+| `FRONTEND_URL`     | URL pública del frontend. Controla la lista blanca de CORS y las ligas de activación/invitación | ✅          |
+| `NODE_ENV`         | `production` apaga los datos de demostración. En Docker lo fija el compose | ✅ (nativo) |
+| `PORT`             | Puerto del backend. Por omisión `3000`; en Docker lo fija el compose | ❌ |
+| `SMTP_HOST`        | Host del relevo SMTP para enviar correo (invitación, recuperación de contraseña, asignación a un proyecto...). Vacía deshabilita el envío por completo: el backend arranca igual, avisa una vez en el log, y cada intento omitido queda registrado — es el interruptor, configuración de este ambiente | ❌ |
+| `SMTP_PUERTO`      | Puerto del relevo. Por omisión `587`                | ❌ |
+| `SMTP_USUARIO`     | Usuario del relevo, si pide autenticación           | ❌ |
+| `SMTP_CONTRASENA`  | Contraseña del relevo, si pide autenticación        | ❌ |
+| `SMTP_SEGURO`      | `true` para TLS implícito (puerto 465 típico). Por omisión `false` (STARTTLS, puerto 587 típico) | ❌ |
+| `CORREO_REMITENTE` | Dirección que aparece como remitente. Por omisión, `SMTP_USUARIO` | ❌ |
+| `CORREO_REMITENTE_NOMBRE` | Nombre visible del remitente. Por omisión `PSPP` | ❌ |
+| `PROXY_SALTOS_CONFIABLES` | Cuántos proxies de confianza hay delante del backend (`req.ip`, límite de peticiones por IP). Este VPS tiene 2 (Nginx Proxy Manager + el nginx propio de este compose). Por omisión del backend, `1` | ❌ |
+| `LIMITE_PETICIONES_LOGIN_VENTANA_MIN` / `LIMITE_PETICIONES_LOGIN_MAX` | Límite de intentos de inicio de sesión, por IP y por correo. Por omisión `15` min / `10` intentos | ❌ |
+| `LIMITE_PETICIONES_RECUPERACION_VENTANA_MIN` / `LIMITE_PETICIONES_RECUPERACION_MAX` | Límite de solicitudes de recuperación de contraseña, por IP y por correo. Por omisión `60` min / `5` intentos | ❌ |
+| `LIMITE_PETICIONES_API_VENTANA_MIN` / `LIMITE_PETICIONES_API_MAX` | Límite holgado para el resto de la API ya autenticada (no aplica a notificaciones en tiempo real). Por omisión `15` min / `600` peticiones | ❌ |
+
+### Compilación del frontend
+
+| Variable              | Descripción                                 | Obligatoria |
+|------------------------|----------------------------------------------|:-----------:|
+| `VITE_API_URL`         | A dónde apunta el frontend compilado para llamar a la API. Por omisión, `/api/v1` (ruta relativa: el mismo build sirve para cualquier dominio) | ❌ |
+| `VITE_BASE_PATH`       | Ruta base donde se publica el frontend (`/pspp/`). Por omisión `/` | ❌ |
+| `VITE_CARTO_API_KEY`   | Llave del proveedor de mapas base (CARTO). Si falta, el mapa base no carga, el resto de la plataforma funciona igual | ❌ |
+| `VITE_TIEMPO_ESPERA_MS` / `VITE_TIEMPO_ESPERA_PROCESO_MS` / `VITE_TRANSFERENCIA_SIN_AVANCE_MS` / `VITE_TIEMPO_MAXIMO_TRANSFERENCIA_MS` / `VITE_UPLOAD_MAX_SIZE_MB` | Límites del cliente HTTP (30 s normal, 5 min proceso, 60 s sin avance, 60 min tope, 200 MB). Ver `deploy/README.md`, sección 12 | ❌ |
+
+`SMTP_*` no aparece en esta lista a propósito: el correo (invitaciones,
+asignaciones) lo manda EmailJS desde el navegador, no el backend por
+SMTP — ningún archivo del código lee esas variables.
 
 ## Comandos útiles
 
@@ -242,7 +304,6 @@ decir *"la administra el panel (siembra inicial ya hecha)"*.
 | Qué | Dónde vive | Cómo se mueve |
 |-----|------------|---------------|
 | Evidencias y adjuntos | Volumen `minio_prod` | `scripts/backup.sh` lo empaqueta; paso 5 de arriba |
-| Capas y estilos de GeoServer | Volumen `geoserver_prod` | Copiar el volumen, o volver a publicar las capas |
 | Secretos y configuración | `.env` (no está en el repo) | Copiar a mano |
 
 Ojo con `SUPERADMIN_EMAIL` y `PASSWORD_USER`: en **cada** arranque el
@@ -279,9 +340,10 @@ tenga contenido, precisamente para no repoblar una base en uso.
 | Puerto ocupado              | Verificar con `netstat -tlnp` y detener el servicio conflictivo |
 | Postgres no responde        | `docker-compose restart postgres` y esperar healthcheck         |
 | MinIO bucket no existe      | Se crea automáticamente en el seed; o crear manualmente en :9001 |
-| GeoServer sin capas         | Módulo cartográfico es segunda fase (TODO)                      |
-| Token JWT expirado          | Hacer login nuevamente; ajustar `JWT_EXPIRES_IN` en `.env`      |
+| Token JWT expirado          | Hacer login nuevamente; ajustar `JWT_INACTIVIDAD_HORAS`/`JWT_SESION_MAX_HORAS` en `.env` |
 | Tras reconstruir el backend, login falla o no cargan proyectos (sin errores en `docker logs pspp-backend`) | Nginx quedó apuntando a la IP interna vieja del contenedor recreado. Reiniciar Nginx: `docker compose -f docker-compose.prod.yml restart nginx` |
+
+ℹ️ Una base de datos de una instalación anterior puede tener las vistas `vw_geo_estados`, `vw_geo_municipios`, `vw_geo_zm` y la tabla `capas_geo`, heredadas de cuando existía GeoServer; ninguna la usa el código actual y se pueden eliminar sin consecuencia.
 
 ⚠️ **Regla importante**: cada vez que se reconstruye `backend` (o `frontend`) con `--build`, Docker le asigna una IP interna nueva al contenedor. Nginx no se entera solo — hay que reiniciarlo también o seguirá intentando hablar con el contenedor viejo (login y toda la API dejan de responder, sin ningún error visible en los logs del backend). Por eso, después de cualquier rebuild:
 ```bash

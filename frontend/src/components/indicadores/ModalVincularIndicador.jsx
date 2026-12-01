@@ -87,7 +87,6 @@ export default function ModalVincularIndicador({
   const [modoAportacion, setModoAportacion] = useState('al_concluir');
   const [valorAportacion, setValorAportacion] = useState('');
   const [categoriaAportacion, setCategoriaAportacion] = useState('');
-  const [permitirCero, setPermitirCero] = useState(false);
   const [guardando, setGuardando] = useState(false);
   const [error, setError] = useState('');
   // Si el backend rechaza por 409 (el nodo elegido ya estaba vinculado
@@ -176,6 +175,21 @@ export default function ModalVincularIndicador({
     onCerrar();
   }
 
+  // Elegir directo un indicador que este proyecto YA mide, sin pasar
+  // por el catálogo — antes, desde un nodo sin vínculos todavía, el
+  // único camino era "Elegir indicador del catálogo", donde ese mismo
+  // indicador aparecía en gris con "ya agregado" (por ser parte de
+  // `yaUsados`) y no se podía seleccionar: un callejón sin salida que
+  // obligaba a ir al detalle del indicador y usar "Agregar nodo" ahí.
+  // Mismo resultado final que alElegirCatalogo() cuando ya existe un
+  // indicador para esa entrada (líneas de abajo) — se llega directo al
+  // paso 3 sin crear nada nuevo.
+  function elegirIndicadorDelProyecto(ind) {
+    setIndicadorExistente(ind);
+    setCatalogoElegido(ind);
+    setPaso(3);
+  }
+
   async function alElegirCatalogo(entradaCatalogo) {
     setMostrarCatalogo(false);
     setCatalogoElegido(entradaCatalogo);
@@ -243,7 +257,6 @@ export default function ModalVincularIndicador({
             tipo_nodo: nodo.tipo,
             id_nodo: nodo.id,
             valor_aportacion: valorAportacion === '' ? 0 : parseFloat(valorAportacion),
-            permitir_cero: permitirCero,
             modo: modoAportacion,
             id_categoria: esPorCategorias ? categoriaAportacion : undefined,
           });
@@ -337,7 +350,7 @@ export default function ModalVincularIndicador({
                     }}
                     className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:border-guinda-400"
                   >
-                    <option value="">— elige un proyecto —</option>
+                    <option value="">(elige un proyecto)</option>
                     {proyectosDisponibles.map(p => <option key={p.id} value={p.id}>{p.nombre}</option>)}
                   </select>
                 </div>
@@ -378,13 +391,35 @@ export default function ModalVincularIndicador({
                   <button onClick={() => setMostrarCatalogo(true)} className="text-xs text-guinda-600 hover:underline flex-shrink-0">Cambiar</button>
                 </div>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => setMostrarCatalogo(true)}
-                  className="w-full flex items-center justify-center gap-2 py-3 border-2 border-dashed border-guinda-200 rounded-xl text-sm font-medium text-guinda-700 hover:bg-guinda-50 transition-colors"
-                >
-                  Elegir indicador del catálogo
-                </button>
+                <>
+                  {indicadoresProyecto.length > 0 && (
+                    <div>
+                      <p className="text-[11px] text-gray-500 mb-1.5">Este proyecto ya mide:</p>
+                      <div className="space-y-1 max-h-40 overflow-y-auto pr-1">
+                        {indicadoresProyecto.map(ind => (
+                          <button
+                            key={ind.id}
+                            type="button"
+                            onClick={() => elegirIndicadorDelProyecto(ind)}
+                            className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left border border-gray-200 rounded-lg hover:border-guinda-300 hover:bg-guinda-50/40 transition-colors"
+                          >
+                            <span className="text-sm text-gray-800 truncate">{ind.nombre}</span>
+                            <span className="text-[10px] text-gray-400 flex-shrink-0">
+                              {ind.etiqueta_unidad || ind.unidad_personalizada || ind.unidad}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setMostrarCatalogo(true)}
+                    className="w-full flex items-center justify-center gap-2 py-3 border-2 border-dashed border-guinda-200 rounded-xl text-sm font-medium text-guinda-700 hover:bg-guinda-50 transition-colors"
+                  >
+                    {indicadoresProyecto.length > 0 ? 'Elegir otro del catálogo' : 'Elegir indicador del catálogo'}
+                  </button>
+                </>
               )}
 
               {catalogoElegido && !indicadorExistente && (
@@ -418,7 +453,7 @@ export default function ModalVincularIndicador({
                         onChange={e => setCategoriaAportacion(e.target.value)}
                         className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:border-guinda-400"
                       >
-                        <option value="">— elige una categoría —</option>
+                        <option value="">(elige una categoría)</option>
                         {(indicadorDestino.categorias || []).map(c => (
                           <option key={c.id} value={c.id}>{c.nombre}</option>
                         ))}
@@ -457,18 +492,15 @@ export default function ModalVincularIndicador({
                     <input
                       type="number" step="any" min="0"
                       value={valorAportacion}
-                      onChange={e => { setValorAportacion(e.target.value); setPermitirCero(false); }}
+                      onChange={e => setValorAportacion(e.target.value)}
                       placeholder="0"
                       className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:border-guinda-400"
                     />
-                    {!permitirCero && (valorAportacion === '' || parseFloat(valorAportacion) <= 0) && (
-                      <button
-                        type="button"
-                        onClick={() => setPermitirCero(true)}
-                        className="text-[11px] text-guinda-600 hover:underline mt-1"
-                      >
-                        Vincular con 0 por ahora, lo capturo después
-                      </button>
+                    {(valorAportacion === '' || parseFloat(valorAportacion) <= 0) && (
+                      <p className="text-[11px] text-gray-500 mt-1">
+                        Hace falta una cantidad mayor que 0: sin ella, el indicador no se mueve
+                        aunque esto se complete o avance.
+                      </p>
                     )}
                   </div>
 
@@ -482,7 +514,7 @@ export default function ModalVincularIndicador({
                       <button
                         type="button"
                         onClick={sobrescribirDuplicado}
-                        disabled={guardando}
+                        disabled={guardando || valorAportacion === '' || parseFloat(valorAportacion) <= 0}
                         className="text-xs font-medium text-amber-800 hover:underline disabled:opacity-50"
                       >
                         Sí, sobrescribir
@@ -532,7 +564,7 @@ export default function ModalVincularIndicador({
               disabled={
                 guardando ||
                 (esPorCategorias && (nodoPreseleccionado || nodoFinal) && !categoriaAportacion) ||
-                ((nodoPreseleccionado || nodoFinal) && !permitirCero && (valorAportacion === '' || parseFloat(valorAportacion) <= 0))
+                ((nodoPreseleccionado || nodoFinal) && (valorAportacion === '' || parseFloat(valorAportacion) <= 0))
               }
               className="px-4 py-2 text-sm font-medium text-white bg-guinda-700 rounded-lg disabled:opacity-50 flex items-center gap-2"
             >

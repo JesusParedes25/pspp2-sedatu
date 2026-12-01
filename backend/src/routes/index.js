@@ -2,7 +2,7 @@
  * ARCHIVO: routes/index.js
  * PROPÓSITO: Enrutador principal que monta todas las rutas de la API bajo /api/v1.
  *
- * MINI-CLASE: Montaje de rutas en Express
+ * NOTA TÉCNICA: Montaje de rutas en Express
  * ─────────────────────────────────────────────────────────────────
  * Express permite montar routers hijos con router.use(prefijo, hijo).
  * Esto crea una jerarquía de rutas: /api/v1/proyectos monta el
@@ -13,22 +13,17 @@
  * ─────────────────────────────────────────────────────────────────
  */
 const { Router } = require('express');
-const multer = require('multer');
 const { verificarToken } = require('../middleware/auth.middleware');
 const corregirCodificacionArchivo = require('../middleware/corregirCodificacionArchivo.middleware');
-
-// Multer en memoria para archivos (max 200MB para shapefiles grandes)
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 200 * 1024 * 1024 }
-});
+const { upload } = require('../middleware/subidaArchivo.middleware');
+const { limiteApiGeneral } = require('../middleware/rateLimit.middleware');
 
 // Permiso de captura para las rutas anidadas que escriben estructura
 // (las rutas independientes lo aplican en su propio archivo de rutas).
 const {
-  exigirEdicionNodo, exigirEdicionProyecto, exigirEdicionDeEntidadEnCuerpo,
-  exigirEdicionComentario, exigirEdicionRiesgo, exigirEdicionEvidencia,
-  exigirEdicionIndicador, exigirEdicionAportacion, exigirEdicionAportacionNueva,
+  exigirEdicionNodo, exigirEdicionProyecto,
+  exigirEdicionRiesgo,
+  exigirEdicionIndicador, exigirEdicionMovimientoIndicador, exigirEdicionAportacion, exigirEdicionAportacionNueva,
   exigirResponsableNodo, exigirResponsableProyecto,
 } = require('../middleware/permisos.middleware');
 
@@ -36,9 +31,15 @@ const {
 // hoy no verifican nada — cierra el único caso donde la lectura no es
 // total entre perfiles internos: un usuario 'externo' fuera de sus
 // proyectos invitados (ver utils/alcance-lectura.js, docs/modelo-permisos.md).
+// Permiso de PARTICIPACIÓN (paso 14 DGTIC) para comentarios, documentos/
+// evidencias y riesgos — contenido de trabajo, no seguimiento: exige una
+// vía real (funcionEfectivaEnProyecto/EnNodo), no solo visibilidad total
+// entre internos (ver utils/alcance-lectura.js, docs/modelo-permisos.md).
 const {
-  exigirVisibilidadProyecto, exigirVisibilidadNodo, exigirVisibilidadRiesgo,
+  exigirVisibilidadProyecto, exigirVisibilidadNodo,
   exigirVisibilidadIndicador, exigirVisibilidadEntidadEnParams,
+  exigirVisibilidadDeEntidadEnQuery,
+  exigirParticipacionProyecto, exigirParticipacionNodo, exigirParticipacionRiesgo,
 } = require('../utils/alcance-lectura');
 
 // Importar routers de cada recurso
@@ -69,12 +70,12 @@ const evidenciasController = require('../controllers/evidencias.controller');
 const riesgosController = require('../controllers/riesgos.controller');
 const indicadoresController = require('../controllers/indicadores.controller');
 const proyectosStatsController = require('../controllers/proyectos.stats.controller');
-const bloqueosController = require('../controllers/bloqueos.controller');
 const estadoController = require('../controllers/estado.controller');
 const geografiaController = require('../controllers/geografia.controller');
 const geoController = require('../controllers/geo.controller');
 const dashboardController = require('../controllers/dashboard.controller');
 const aportacionesController = require('../controllers/aportaciones.controller');
+const indicadorMovimientosController = require('../controllers/indicador-movimientos.controller');
 const miembrosController = require('../controllers/miembros.controller');
 const nodoMiembrosController = require('../controllers/nodo-miembros.controller');
 const solicitudesController = require('../controllers/solicitudes.controller');
@@ -86,6 +87,12 @@ const router = Router();
 
 // ─── Rutas públicas ────────────────────────────────────────────
 router.use('/auth', authRoutes);
+
+// Transmisión de archivos (evidencias y adjuntos de tareas). Antes de
+// verificarToken porque, además de la cabecera, aceptan un boleto efímero
+// en la URL; su propio autenticador no acepta nada más (ver
+// routes/archivos.routes.js y utils/boletoArchivo.js).
+router.use(require('./archivos.routes'));
 
 // Imagen de encabezado (pública porque <img src> no envía JWT)
 const proyectosController = require('../controllers/proyectos.controller');
@@ -100,6 +107,12 @@ router.get('/publico/indicadores', requiereApiToken, publicoController.indicador
 
 // ─── Middleware de autenticación para todas las rutas siguientes ─
 router.use(verificarToken);
+
+// Límite holgado para el resto de la API ya autenticada (ver
+// middleware/rateLimit.middleware.js) — deja fuera notificaciones/stream,
+// que es una sola conexión SSE que se queda abierta horas, no una
+// petición más que contar.
+router.use(limiteApiGeneral);
 
 // ─── Recursos principales ──────────────────────────────────────
 router.use('/proyectos', proyectosRoutes);
@@ -121,9 +134,14 @@ router.use('/catalogo-indicadores', catalogoIndicadoresRoutes);
 
 // ─── Rutas anidadas (conectan controllers de diferentes recursos) ─
 
-// Etapas de un proyecto
-router.get('/proyectos/:id/etapas', etapasController.listarPorProyecto);
-router.get('/proyectos/:id/arbol', etapasController.obtenerArbol);
+// Etapas de un proyecto — paso 12 DGTIC: la visibilidad de proyecto
+// ahora también restringe la lectura (antes solo restringía captura).
+// DetalleProyectoLayout.jsx carga estas etapas para TODAS sus
+// secciones hijas, así que un 403 aquí es la señal con la que el
+// frontend muestra la pantalla de "sin acceso" sin llegar a montar
+// ninguna de ellas (ver SinAccesoProyecto.jsx).
+router.get('/proyectos/:id/etapas', exigirVisibilidadProyecto(), etapasController.listarPorProyecto);
+router.get('/proyectos/:id/arbol', exigirVisibilidadProyecto(), etapasController.obtenerArbol);
 // Mismo mecanismo del Paso 1 (alcance de lectura) que ya protege el resto
 // de la lectura estructural de un proyecto — antes, exportar no exigía
 // ni siquiera el peldaño 'lectura' que exigirVisibilidadProyecto aplica a
@@ -133,21 +151,24 @@ router.get('/proyectos/:id/arbol', etapasController.obtenerArbol);
 router.get('/proyectos/:id/exportar', exigirVisibilidadProyecto(), exportarController.exportarProyecto);
 router.post('/proyectos/:id/etapas', exigirResponsableProyecto(), etapasController.crear);
 
-// Acciones de una etapa
-router.get('/etapas/:id/acciones', accionesController.listarPorEtapa);
+// Acciones de una etapa — paso 12 DGTIC (cierre de lectura).
+router.get('/etapas/:id/acciones', exigirVisibilidadNodo('etapa'), accionesController.listarPorEtapa);
 router.post('/etapas/:id/acciones', exigirResponsableNodo('etapa'), accionesController.crearEnEtapa);
 
-// Acciones directas del proyecto (sin etapa)
-router.get('/proyectos/:id/acciones', accionesController.listarDirectasProyecto);
+// Acciones directas del proyecto (sin etapa) — paso 12 DGTIC.
+router.get('/proyectos/:id/acciones', exigirVisibilidadProyecto(), accionesController.listarDirectasProyecto);
 router.post('/proyectos/:id/acciones', exigirResponsableProyecto(), accionesController.crearEnProyecto);
 
-// Subacciones de una acción
-router.get('/acciones/:id/subacciones', accionesController.listarSubacciones);
+// Subacciones de una acción — paso 12 DGTIC.
+router.get('/acciones/:id/subacciones', exigirVisibilidadNodo('accion'), accionesController.listarSubacciones);
 router.post('/acciones/:id/subacciones', exigirResponsableNodo('accion'), accionesController.crearSubaccion);
 // toggle eliminado — usar PUT /acciones/:id con { estado } en body
 
 // Indicadores vinculados a una acción (lectura + edición)
-router.get('/acciones/:id/indicadores', accionesController.obtenerIndicadores);
+// /acciones/:id/indicadores llevaba el mismo hueco (paso 11 DGTIC,
+// reportado en el paso 10), ya cerrado — mismo middleware que ya exige
+// el PUT hermano de abajo.
+router.get('/acciones/:id/indicadores', exigirVisibilidadNodo('accion'), accionesController.obtenerIndicadores);
 router.put('/acciones/:id/indicadores', exigirEdicionNodo('accion'), accionesController.actualizarIndicadores);
 
 // Importar estructura desde CSV
@@ -175,64 +196,77 @@ router.post('/etapas/:etapaId/miembros-nodo/responder', nodoMiembrosController.r
 router.post('/acciones/:accionId/miembros-nodo/responder', nodoMiembrosController.responder);
 router.post('/tareas/:tareaId/miembros-nodo/responder', nodoMiembrosController.responder);
 
-// Tareas de una acción
-router.get('/acciones/:id/tareas', tareasController.listar);
+// Tareas de una acción — paso 12 DGTIC.
+router.get('/acciones/:id/tareas', exigirVisibilidadNodo('accion'), tareasController.listar);
 router.post('/acciones/:id/tareas', exigirResponsableNodo('accion'), tareasController.crear);
 
-// Evidencias de etapas, acciones, riesgos y subacciones
-router.get('/etapas/:id/evidencias', exigirVisibilidadNodo('etapa'), evidenciasController.listarPorEtapa);
+// Evidencias de etapas, acciones, riesgos y subacciones — contenido de
+// trabajo, no seguimiento (paso 14 DGTIC): exigen participación real,
+// no solo visibilidad total entre internos.
+router.get('/etapas/:id/evidencias', exigirParticipacionNodo('etapa'), evidenciasController.listarPorEtapa);
 router.post('/etapas/:id/evidencias', exigirEdicionNodo('etapa'), upload.single('archivo'), corregirCodificacionArchivo, evidenciasController.subirParaEtapa);
-router.get('/acciones/:id/evidencias', exigirVisibilidadNodo('accion'), evidenciasController.listarPorAccion);
+router.get('/acciones/:id/evidencias', exigirParticipacionNodo('accion'), evidenciasController.listarPorAccion);
 router.post('/acciones/:id/evidencias', exigirEdicionNodo('accion'), upload.single('archivo'), corregirCodificacionArchivo, evidenciasController.subirParaAccion);
-router.get('/riesgos/:id/evidencias', exigirVisibilidadRiesgo(), evidenciasController.listarPorRiesgo);
+router.get('/riesgos/:id/evidencias', exigirParticipacionRiesgo(), evidenciasController.listarPorRiesgo);
 router.post('/riesgos/:id/evidencias', exigirEdicionRiesgo(), upload.single('archivo'), corregirCodificacionArchivo, evidenciasController.subirParaRiesgo);
-router.get('/subacciones/:id/evidencias', exigirVisibilidadNodo('accion'), evidenciasController.listarPorSubaccion);
+router.get('/subacciones/:id/evidencias', exigirParticipacionNodo('accion'), evidenciasController.listarPorSubaccion);
 router.post('/subacciones/:id/evidencias', exigirEdicionNodo('accion'), upload.single('archivo'), corregirCodificacionArchivo, evidenciasController.subirParaSubaccion);
-router.get('/proyectos/:id/evidencias', exigirVisibilidadProyecto(), evidenciasController.listarPorProyecto);
+router.get('/proyectos/:id/evidencias', exigirParticipacionProyecto(), evidenciasController.listarPorProyecto);
 
 // Documentos agregados (pestaña "Documentos" de Detalle, Fase 4) — incluye
 // los del nodo y, por omisión, los de sus descendientes (?incluirHijos=false
 // para solo el propio). Distinto de los endpoints exactos de arriba, que
 // alimentan el modal "Adjuntar documento" (solo lo propio del nodo).
-router.get('/etapas/:id/documentos', exigirVisibilidadNodo('etapa'), evidenciasController.obtenerDocumentosAgregados);
-router.get('/acciones/:id/documentos', exigirVisibilidadNodo('accion'), evidenciasController.obtenerDocumentosAgregados);
-router.get('/tareas/:id/documentos', exigirVisibilidadNodo('tarea'), evidenciasController.obtenerDocumentosAgregados);
+// Mismo candado de participación que las evidencias de arriba (paso 14 DGTIC).
+router.get('/etapas/:id/documentos', exigirParticipacionNodo('etapa'), evidenciasController.obtenerDocumentosAgregados);
+router.get('/acciones/:id/documentos', exigirParticipacionNodo('accion'), evidenciasController.obtenerDocumentosAgregados);
+router.get('/tareas/:id/documentos', exigirParticipacionNodo('tarea'), evidenciasController.obtenerDocumentosAgregados);
 
-// Riesgos de un proyecto, etapa, acción, subacción y tarea
-//
-// NOTA DE ALCANCE: solo /proyectos/:id/riesgos (listado a nivel proyecto)
-// y GET /riesgos/:id (riesgos.routes.js) quedan protegidos en este PR —
-// son los que el Paso 1/2 nombran explícitamente. Los listados por nodo
-// de esta misma sección (etapa/acción/subacción/tarea) tienen el mismo
-// hueco hoy (sin control) pero no se tocan aquí a propósito: no están en
-// la lista pedida y se reportan aparte para no exceder el alcance de
-// este PR.
-router.get('/proyectos/:id/riesgos', exigirVisibilidadProyecto(), riesgosController.listarPorProyecto);
-router.get('/etapas/:id/riesgos', riesgosController.listarPorEtapa);
-router.get('/acciones/:id/riesgos', riesgosController.listarPorAccion);
-router.get('/subacciones/:id/riesgos', riesgosController.listarPorSubaccion);
-router.get('/tareas/:id/riesgos', riesgosController.listarPorTarea);
+// Riesgos de un proyecto, etapa, acción, subacción y tarea — contenido
+// de trabajo, no seguimiento (paso 14 DGTIC): exigen participación real,
+// no solo visibilidad total entre internos (subacción resuelve como
+// 'accion', igual que en evidencias/aportaciones).
+router.get('/proyectos/:id/riesgos', exigirParticipacionProyecto(), riesgosController.listarPorProyecto);
+router.get('/etapas/:id/riesgos', exigirParticipacionNodo('etapa'), riesgosController.listarPorEtapa);
+router.get('/acciones/:id/riesgos', exigirParticipacionNodo('accion'), riesgosController.listarPorAccion);
+router.get('/subacciones/:id/riesgos', exigirParticipacionNodo('accion'), riesgosController.listarPorSubaccion);
+router.get('/tareas/:id/riesgos', exigirParticipacionNodo('tarea'), riesgosController.listarPorTarea);
 // Riesgos donde a este usuario le propusieron ser responsable y no ha
 // respondido — misma bandeja que solicitudes-por-resolver, para Riesgo.
 router.get('/riesgos-asignados-pendientes', riesgosController.listarAsignacionesPendientes);
 
-// Indicadores de un proyecto (nivel proyecto, nivel etapa, o todos)
-//
-// NOTA DE ALCANCE: /etapas/:id/indicadores no se toca en este PR — mismo
-// hueco de visibilidad hoy, pero fuera de lo nombrado en el Paso 1/2;
-// reportado aparte.
+// Indicadores de un proyecto (nivel proyecto, nivel etapa, o todos) —
+// GET /etapas/:id/indicadores vive en etapas.routes.js (ruta
+// independiente de etapa, igual que GET/PUT/DELETE /etapas/:id); no se
+// repite aquí. Declararla también en este archivo fue lo que causó el
+// montaje duplicado corregido en el paso 13 DGTIC — router.use('/etapas', ...)
+// se registra antes, así que esa versión (sin candado hasta ese paso) era
+// la que Express atendía siempre, y esta nunca se ejecutaba.
 router.get('/proyectos/:id/indicadores', exigirVisibilidadProyecto(), indicadoresController.listarPorProyecto);
 router.get('/proyectos/:id/indicadores/todos', exigirVisibilidadProyecto(), indicadoresController.listarTodosPorProyecto);
 router.post('/proyectos/:id/indicadores', exigirEdicionProyecto(), indicadoresController.crear);
-router.get('/etapas/:id/indicadores', indicadoresController.listarPorEtapa);
-router.get('/indicadores/publicos', indicadoresController.listarPublicables);
 router.get('/indicadores/mios', indicadoresController.listarMios);
 router.get('/indicadores/:id', exigirVisibilidadIndicador(), indicadoresController.obtenerPorId);
 router.put('/indicadores/:id', exigirEdicionIndicador(), indicadoresController.actualizar);
 router.delete('/indicadores/:id', exigirEdicionIndicador(), indicadoresController.eliminar);
-router.get('/indicadores/:id/resumen-aportaciones', indicadoresController.resumenAportaciones);
-router.patch('/indicadores/:id/publicar', exigirEdicionIndicador(), indicadoresController.togglePublicable);
-router.patch('/indicadores/:id/valor', exigirEdicionIndicador(), indicadoresController.establecerValor);
+// Llevaba el mismo hueco (paso 11 DGTIC, reportado en el paso 10) —
+// mismo middleware que ya exige su hermano GET /indicadores/:id arriba.
+router.get('/indicadores/:id/resumen-aportaciones', exigirVisibilidadIndicador(), indicadoresController.resumenAportaciones);
+// `GET /indicadores/publicos` + `PATCH /indicadores/:id/publicar`
+// (es_publicable) se retiraron: sin interfaz, sin consumidor, y la única
+// ruta del módulo que no verificaba visibilidad de proyecto — ver Bloque
+// 7 del encargo. La columna es_publicable se queda en la tabla sin usarse.
+// `PATCH /indicadores/:id/valor` también se retiró — la captura manual
+// ahora es POST /indicadores/:id/movimientos (ver abajo), que deja
+// historial en vez de pisar el valor.
+
+// Historial de movimientos de un indicador (migración 084) — captura
+// manual y anulación; los automáticos (completar/avanzar una actividad
+// vinculada) los inserta aportacionesController.procesarCambioNodo desde
+// dentro de los endpoints de etapas/acciones/tareas/estado, no desde aquí.
+router.get('/indicadores/:id/movimientos', exigirVisibilidadIndicador(), indicadorMovimientosController.listar);
+router.post('/indicadores/:id/movimientos', exigirEdicionIndicador(), indicadorMovimientosController.crear);
+router.patch('/movimientos/:id/anular', exigirEdicionMovimientoIndicador(), indicadorMovimientosController.anular);
 
 // Aportaciones a indicadores
 router.get('/indicadores/:id/aportaciones', exigirVisibilidadIndicador(), aportacionesController.listar);
@@ -242,18 +276,25 @@ router.delete('/aportaciones/:id', exigirEdicionAportacion(), aportacionesContro
 router.get('/etapas/:id/aportaciones', exigirVisibilidadNodo('etapa'), aportacionesController.listarPorNodo);
 router.get('/acciones/:id/aportaciones', exigirVisibilidadNodo('accion'), aportacionesController.listarPorNodo);
 router.get('/tareas/:id/aportaciones', exigirVisibilidadNodo('tarea'), aportacionesController.listarPorNodo);
+// `GET /proyectos/:id/indicadores/resumen` (resumenConValores) se retiró:
+// cero consumidores en el frontend, y lo que calculaba (valor realizado
+// desde las aportaciones) ya ES indicadores.valor_actual con el nuevo
+// historial — habría quedado como un segundo cálculo redundante.
 
-// Indicadores con valor realizado (dashboard-ready)
-router.get('/proyectos/:id/indicadores/resumen', exigirVisibilidadProyecto(), indicadoresController.resumenConValores);
+// Estadísticas del proyecto (para el resumen/dashboard) — paso 12 DGTIC.
+router.get('/proyectos/:id/stats', exigirVisibilidadProyecto(), proyectosStatsController.obtenerStats);
+router.get('/proyectos/:id/actividades-sin-fecha', exigirVisibilidadProyecto(), proyectosStatsController.obtenerActividadesSinFecha);
+router.get('/proyectos/:id/actividad-reciente', exigirVisibilidadProyecto(), proyectosController.actividadReciente);
+router.get('/proyectos/:id/bitacora', exigirVisibilidadProyecto(), proyectosController.bitacora);
+router.get('/proyectos/:id/portada-resumen', exigirVisibilidadProyecto(), proyectosController.portadaResumen);
 
-// Estadísticas del proyecto (para el resumen/dashboard)
-router.get('/proyectos/:id/stats', proyectosStatsController.obtenerStats);
-router.get('/proyectos/:id/actividad-reciente', proyectosController.actividadReciente);
-router.get('/proyectos/:id/bitacora', proyectosController.bitacora);
-router.get('/proyectos/:id/portada-resumen', proyectosController.portadaResumen);
-
-// Conteo de descendientes (para confirm de cancelación en cascada)
-router.get('/conteo-descendientes', estadoController.conteoDescendientes);
+// Conteo de descendientes (para confirm de cancelación en cascada) — paso
+// 12 DGTIC: entidad_tipo/entidad_id viajan en la query, igual que ya
+// resuelve exigirVisibilidadDeEntidadEnQuery para /comentarios y
+// /bloqueos — acepta 'Proyecto'/'Etapa'/'Accion'/'Tarea' (la misma
+// capitalización que ya usa este endpoint) porque obtenerProyectoIdDeEntidad
+// normaliza con toLowerCase() antes de comparar.
+router.get('/conteo-descendientes', exigirVisibilidadDeEntidadEnQuery(), estadoController.conteoDescendientes);
 
 // Cambio de estado genérico (alternativa a PUT en cada recurso)
 router.put('/estado', estadoController.cambiarEstado);
@@ -263,8 +304,8 @@ router.put('/estado/automatico', estadoController.restaurarEstadoAutomatico);
 // Agenda del usuario autenticado
 router.get('/agenda', accionesController.agenda);
 
-// Campos extra schema (para DataGrid dinámico)
-router.get('/proyectos/:id/campos-extra-schema', etapasController.obtenerCamposExtraSchema);
+// Campos extra schema (para DataGrid dinámico) — paso 12 DGTIC.
+router.get('/proyectos/:id/campos-extra-schema', exigirVisibilidadProyecto(), etapasController.obtenerCamposExtraSchema);
 
 // Cobertura geográfica — de un solo proyecto/nodo, mismo tratamiento que
 // etapas/:id o riesgos/:id (Fase 2 / Paso 1): lectura total entre
@@ -287,8 +328,11 @@ router.get('/dashboard', dashboardController.obtenerDashboard);
 
 // Dashboard personalizado del usuario
 router.get('/inicio', inicioController.obtenerInicio);
+router.get('/inicio/resumen-tarjetas', inicioController.obtenerResumenTarjetas);
 router.get('/inicio/mapa', geoController.obtenerMapaInicio);
 router.get('/inicio/mapa/zm', geoController.obtenerMapaZmInicio);
+router.get('/inicio/mapa/urgencia', geoController.obtenerUrgenciaMapaInicio);
+router.get('/inicio/mapa/zm/urgencia', geoController.obtenerUrgenciaMapaZmInicio);
 router.get('/inicio/filtros/proyectos', inicioController.obtenerProyectosFiltro);
 router.get('/inicio/filtros/carteras', inicioController.obtenerCarterasFiltro);
 
@@ -298,19 +342,25 @@ router.get('/inicio/filtros/carteras', inicioController.obtenerCarterasFiltro);
 // ya cierra exactamente ese caso (y de paso cierra el mismo hueco de
 // visibilidad que tenía el resto del panorama, sin filtro hasta ahora).
 router.get('/proyectos/:id/panorama', exigirVisibilidadProyecto(), panoramaController.obtenerPanorama);
-// Panorama compacto (hover de ProyectoCard en Inicio): árbol ligero + actividad reciente
-router.get('/proyectos/:id/panorama-rapido', panoramaController.obtenerPanoramaRapido);
+// Panorama compacto (hover de ProyectoCard en Tablero): árbol ligero +
+// actividad reciente — paso 12 DGTIC: mismo hueco que el resto de esta
+// sección. El hover en Tablero.jsx ya atrapa el error y muestra el
+// popover vacío en vez de romperse, así que cerrarlo no rompe esa
+// pantalla.
+router.get('/proyectos/:id/panorama-rapido', exigirVisibilidadProyecto(), panoramaController.obtenerPanoramaRapido);
 
-// Miembros de etapas, acciones y tareas (nodo_miembros)
-router.get('/etapas/:etapaId/miembros-nodo', nodoMiembrosController.listar);
+// Miembros de etapas, acciones y tareas (nodo_miembros) — paso 12 DGTIC:
+// solo el GET (lectura) llevaba el hueco; agregar/actualizar/eliminar ya
+// exigían puedeGestionarParticipantesNodo dentro del controller.
+router.get('/etapas/:etapaId/miembros-nodo', exigirVisibilidadNodo('etapa', 'etapaId'), nodoMiembrosController.listar);
 router.post('/etapas/:etapaId/miembros-nodo', nodoMiembrosController.agregar);
 router.put('/etapas/:etapaId/miembros-nodo/:userId', nodoMiembrosController.actualizar);
 router.delete('/etapas/:etapaId/miembros-nodo/:userId', nodoMiembrosController.eliminar);
-router.get('/acciones/:accionId/miembros-nodo', nodoMiembrosController.listar);
+router.get('/acciones/:accionId/miembros-nodo', exigirVisibilidadNodo('accion', 'accionId'), nodoMiembrosController.listar);
 router.post('/acciones/:accionId/miembros-nodo', nodoMiembrosController.agregar);
 router.put('/acciones/:accionId/miembros-nodo/:userId', nodoMiembrosController.actualizar);
 router.delete('/acciones/:accionId/miembros-nodo/:userId', nodoMiembrosController.eliminar);
-router.get('/tareas/:tareaId/miembros-nodo', nodoMiembrosController.listar);
+router.get('/tareas/:tareaId/miembros-nodo', exigirVisibilidadNodo('tarea', 'tareaId'), nodoMiembrosController.listar);
 router.post('/tareas/:tareaId/miembros-nodo', nodoMiembrosController.agregar);
 router.put('/tareas/:tareaId/miembros-nodo/:userId', nodoMiembrosController.actualizar);
 router.delete('/tareas/:tareaId/miembros-nodo/:userId', nodoMiembrosController.eliminar);

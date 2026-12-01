@@ -30,6 +30,7 @@ import {
 import GestorUsuariosProyecto from '../../components/proyectos/GestorUsuariosProyecto';
 import ModalEditarProyecto from '../../components/proyectos/ModalEditarProyecto';
 import ModalDuplicarProyecto from '../../components/proyectos/ModalDuplicarProyecto';
+import TextoVisibilidadAcceso from '../../components/common/TextoVisibilidadAcceso';
 import { useUI } from '../../context/UIContext';
 import { usePermisosGlobales } from '../../hooks/usePermisos';
 import * as indicadoresApi from '../../api/indicadores';
@@ -160,7 +161,7 @@ export default function ConfiguracionProyecto() {
                   <li key={ind.id} className="py-2.5 flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <p className="text-sm text-gray-800 truncate">{ind.nombre}</p>
-                      <p className="text-xs text-gray-400">{ind.tipo} · Meta: {ind.meta_global ?? '—'} {ind.unidad}</p>
+                      <p className="text-xs text-gray-400">{ind.tipo} · Meta: {ind.meta_global ?? '-'} {ind.unidad}</p>
                     </div>
                   </li>
                 ))}
@@ -172,27 +173,9 @@ export default function ConfiguracionProyecto() {
         {apartado === 'visibilidad' && (
           <Tarjeta
             titulo="Visibilidad y acceso"
-            descripcion="Quién puede ver, capturar, importar y exportar en este proyecto: reglas ya vigentes en la plataforma."
+            descripcion="Quién puede ver, capturar, importar y exportar en este proyecto."
           >
-            <ul className="space-y-3 text-sm text-gray-700">
-              <li>
-                <span className="font-medium">Quién ve este proyecto:</span>{' '}
-                superadministradores, personal ejecutivo, y cualquier persona asignada como responsable o colaborador, de todo el proyecto o de alguna de sus etapas, acciones o tareas.
-              </li>
-              <li>
-                <span className="font-medium">Quién puede capturar avance:</span>{' '}
-                lo mismo de arriba, salvo quien solo tiene invitación de lectura.
-              </li>
-              <li>
-                <span className="font-medium">Quién puede importar y exportar:</span>{' '}
-                cualquiera con permiso de edición sobre el proyecto.
-              </li>
-            </ul>
-            <p className="text-xs text-gray-400 mt-4">
-              Estas reglas se calculan automáticamente a partir de quién participa en el proyecto: no hay un interruptor
-              aparte que las cambie todavía. Si tu equipo necesita reglas de visibilidad distintas (por ejemplo, un reporte
-              PDF que se pueda desactivar), dilo y se diseña como un cambio de producto aparte.
-            </p>
+            <TextoVisibilidadAcceso />
           </Tarjeta>
         )}
 

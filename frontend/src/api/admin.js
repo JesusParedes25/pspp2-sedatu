@@ -6,7 +6,7 @@ import axios from 'axios';
 const API = axios.create({ baseURL: import.meta.env.VITE_API_URL || '/api/v1' });
 
 API.interceptors.request.use(cfg => {
-  const token = localStorage.getItem('pspp_token');
+  const token = sessionStorage.getItem('pspp_token');
   if (token) cfg.headers.Authorization = `Bearer ${token}`;
   return cfg;
 });
@@ -140,20 +140,6 @@ export async function transferirAdministracionProyecto(proyectoId, idUsuario) {
   return data;
 }
 
-// ─── Configuración ─────────────────────────────────────────────
-export async function obtenerConfig() {
-  const { data } = await API.get('/admin/config');
-  return data;
-}
-export async function actualizarConfig(items) {
-  const { data } = await API.put('/admin/config', { items });
-  return data;
-}
-export async function obtenerConfigPublico() {
-  const { data } = await API.get('/admin/config/publico');
-  return data;
-}
-
 // ─── Tokens de servicio de la API de indicadores ─────────────────
 export async function listarApiTokens() {
   const { data } = await API.get('/admin/api-tokens');
@@ -167,5 +153,19 @@ export async function crearApiToken(datos) {
 
 export async function revocarApiToken(id) {
   const { data } = await API.delete(`/admin/api-tokens/${id}`);
+  return data;
+}
+
+// Probador de la API externa (Bloque 8) — corre con la sesión del
+// superadmin, no con un token real (el token solo se guarda hasheado,
+// ni este panel puede recuperarlo). Devuelve la respuesta real.
+export async function probarApiIndicadores({ clave, historicoLimite, todos } = {}) {
+  const { data } = await API.get('/admin/api-tokens/probar', {
+    params: {
+      clave: clave || undefined,
+      historico_limite: historicoLimite || undefined,
+      todos: todos ? '1' : undefined,
+    },
+  });
   return data;
 }

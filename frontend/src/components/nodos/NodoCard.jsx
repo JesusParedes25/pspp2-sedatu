@@ -12,7 +12,7 @@ import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ChevronDown, ChevronRight, Lock, CheckCircle2, Circle, AlertTriangle,
-  MessageSquare, Paperclip, Shield, BarChart3, UserPlus, MapPin, Loader2, X, Send, Copy,
+  MessageSquare, Paperclip, Shield, BarChart3, UserPlus, MapPin, X, Send, Copy,
   TrendingUp, Trash2, Pencil, Plus,
 } from 'lucide-react';
 import ModalDuplicarNodo from './ModalDuplicarNodo';
@@ -178,7 +178,6 @@ export default function NodoCard({
   // El permiso puede ser parcial: quien fue invitado a una etapa suelta
   // captura ahí, no en todo el proyecto.
   const soloLectura = permisosDeNodo(permisos, tipo, nodo?.id)?.esSoloLectura ?? true;
-  const puedeActualizar = !soloLectura && !esContenedor;
 
   async function cargarActividad() {
     try {
@@ -310,7 +309,7 @@ export default function NodoCard({
 
   // El banner ámbar solo trae lo que ya viene en el stream de actividad
   // (contenido + nivel/estado) — para editar TODOS los campos (causa,
-  // impacto, responsable, medida de mitigación...) hay que traer el
+  // impacto, responsable, medida de atención...) hay que traer el
   // riesgo completo antes de abrir el modal. Ojo: metadata.riesgo_id solo
   // existe cuando el registro viene de la tabla `riesgos` (ver el UNION en
   // obtenerActividadNodo). Reportes viejos hechos con el cuadro de texto
@@ -373,7 +372,7 @@ export default function NodoCard({
       {/* ── Cabecera colapsada ── */}
       {!ocultarCabecera && (
       <div className="flex items-center gap-2.5 px-3 py-2.5">
-        <button onClick={toggleChecklist} disabled={esContenedor || soloLectura} title={completado ? 'Marcar pendiente' : 'Marcar completada'}
+        <button onClick={toggleChecklist} disabled={esContenedor || soloLectura || guardando} title={completado ? 'Marcar pendiente' : 'Marcar completada'}
           className="flex-shrink-0 disabled:cursor-not-allowed">
           {completado
             ? <CheckCircle2 size={18} className="text-green-500" />
@@ -437,7 +436,7 @@ export default function NodoCard({
               <div className="flex items-center gap-1.5 text-[11px] text-gray-400 bg-gray-100 px-3 py-2 rounded-lg">
                 <Lock size={12} className="flex-shrink-0" />
                 <span className="flex-1">
-                  {estadoCongelado === 'Bloqueada' ? 'Bloqueada — el avance queda congelado hasta desbloquearla.' : 'Cancelada — no se registra avance en un elemento cancelado.'}
+                  {estadoCongelado === 'Bloqueada' ? 'Bloqueada: el avance queda congelado hasta desbloquearla.' : 'Cancelada: no se registra avance en un elemento cancelado.'}
                 </span>
                 {onIrAFicha && (
                   <button onClick={onIrAFicha} className="text-guinda-600 hover:text-guinda-700 font-medium flex-shrink-0">
@@ -503,6 +502,7 @@ export default function NodoCard({
             <ModalRiesgo
               entidadTipo={ENTIDAD_TIPO_RIESGO[tipo]}
               entidadId={nodo.id}
+              proyectoId={proyectoId}
               onGuardar={crearRiesgoDesdeTarjeta}
               onCerrar={() => setMostrarModalRiesgo(false)}
             />
@@ -513,6 +513,7 @@ export default function NodoCard({
               riesgo={riesgoEditando}
               entidadTipo={ENTIDAD_TIPO_RIESGO[tipo]}
               entidadId={nodo.id}
+              proyectoId={proyectoId}
               onGuardar={guardarRiesgoEditado}
               onCerrar={() => setRiesgoEditando(null)}
             />
@@ -654,7 +655,10 @@ export default function NodoCard({
           {seccion === 'comentar' && (
             ENTIDAD_TIPO[tipo] ? (
               <div className="bg-gray-50 rounded-lg p-2.5 max-h-96 overflow-y-auto">
-                <HiloComentarios entidadTipo={ENTIDAD_TIPO[tipo]} entidadId={nodo.id} compacto={false} soloLectura={soloLectura} onStatsChange={cargarActividad} />
+                <HiloComentarios
+                  entidadTipo={ENTIDAD_TIPO[tipo]} entidadId={nodo.id} compacto={false} soloLectura={soloLectura} onStatsChange={cargarActividad}
+                  proyectoId={proyectoId} nodo={{ tipo, id: nodo.id, nombre: nodo.nombre }} permisos={permisos}
+                />
               </div>
             ) : (
               <div className="bg-gray-50 rounded-lg p-2 space-y-2">
@@ -703,7 +707,7 @@ export default function NodoCard({
 
           {seccion === 'riesgos' && (
             <div className="bg-gray-50 rounded-lg p-2.5 max-h-96 overflow-y-auto">
-              <PanelRiesgos entidadTipo={ENTIDAD_TIPO_RIESGO[tipo]} entidadId={nodo.id} soloLectura={soloLectura} onStatsChange={cargarActividad} />
+              <PanelRiesgos entidadTipo={ENTIDAD_TIPO_RIESGO[tipo]} entidadId={nodo.id} proyectoId={proyectoId} soloLectura={soloLectura} onStatsChange={cargarActividad} />
             </div>
           )}
 

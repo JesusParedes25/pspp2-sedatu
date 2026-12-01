@@ -5,7 +5,7 @@
  *            que hacer clic dos veces", reproducido también al cambiar de
  *            apartado en la subnavegación de Configuración.
  *
- * MINI-CLASE: por qué este archivo no "reproduce" el bug
+ * NOTA TÉCNICA: por qué este archivo no "reproduce" el bug
  * ─────────────────────────────────────────────────────────────────
  * Se investigó a fondo antes de escribir esto: clic normal, clic con
  * coordenadas crudas (sin el auto-wait de estabilidad de Playwright),
@@ -33,7 +33,7 @@
  */
 import { test, expect } from '@playwright/test';
 
-const CORREO = process.env.PSPP_E2E_CORREO || 'jesus.paredes@sedatu.gob.mx';
+const CORREO = process.env.PSPP_E2E_CORREO || 'usuario.demo@example.org';
 const PASSWORD = process.env.PSPP_E2E_PASSWORD || 'demo2026';
 
 async function login(page) {

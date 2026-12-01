@@ -9,7 +9,8 @@ federal mexicana de ordenamiento territorial). Uso interno.
   v12 (lienzo de Diagrama), `d3-hierarchy`. Carpeta `frontend/`.
 - **Backend**: Node/Express, **SQL crudo vía `pg`, sin ORM**. Carpeta `backend/`.
 - **Base de datos**: PostgreSQL + PostGIS.
-- **Archivos**: MinIO. **Mapas**: GeoServer (WMS/WFS).
+- **Archivos**: MinIO. **Mapas**: PostGIS vía la API de PSPP, Leaflet en
+  el frontend (no se usa GeoServer).
 - Migraciones en `backend/src/db/migrations/`, numeradas secuencialmente
   (`NNN_descripcion.sql`). Estilo idempotente establecido: bloques
   `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM information_schema.columns ...) THEN ALTER TABLE ... END IF; END$$;`
@@ -97,31 +98,24 @@ del servicio directo (sin variable + `resolver`), así que nginx resuelve
 ese hostname a una IP **una sola vez al arrancar** y la cachea. Cuando se
 recrea el contenedor `backend` (nueva imagen, nueva IP interna en la red
 de Docker), nginx se queda apuntando a la IP vieja → **502 en todo
-`/api/`** hasta reiniciarlo. `nginx`/`postgres`/`minio`/`geoserver` nunca
-necesitan rebuild, solo restart si dependen de algo que cambió.
+`/api/`** hasta reiniciarlo. `nginx`/`postgres`/`minio` nunca necesitan
+rebuild, solo restart si dependen de algo que cambió.
 
-## Convenciones de layout aprendidas esta sesión (no repetir los mismos errores)
+## Convenciones de layout
 
-- **La app usa scroll de página normal, NO paneles de viewport fijo.**
-  Se intentó una vez acotar el shell (`Layout.jsx`) a `h-screen
-  overflow-hidden` con paneles internos de scroll independiente — el
-  usuario lo rechazó explícitamente por sentirse "rígido"/"encapsulado
-  en un rectángulo" comparado con una página que fluye. `Layout.jsx` usa
-  `min-h-screen` (no `h-screen`), sin `overflow-hidden`. No reintroducir
-  ese patrón sin que se pida explícitamente.
+- **La app usa scroll de página normal, no paneles de viewport fijo.**
+  `Layout.jsx` usa `min-h-screen` (no `h-screen`), sin `overflow-hidden`.
+  No usar un shell de viewport fijo con paneles internos de scroll
+  independiente sin que se pida explícitamente.
 - **Alturas de contenedores**: los componentes que necesitan una altura
   explícita porque envuelven una librería de canvas/mapa (`ReactFlow` en
   Diagrama, Leaflet en `MapaProyecto`) usan un **valor fijo en px**
-  (`height: 650`, `height: 440`) — no medido con JS, no calculado contra
+  (`height: 650`, `height: 440`), no medido con JS ni calculado contra
   el viewport. Los componentes sin librería de canvas (Detalle/árbol,
-  Vista lista, Cronograma) **no fijan altura en absoluto** — el
-  contenido decide, igual que cualquier sección más de la página. Esto
-  costó varias iteraciones (incluyendo un hook `useAlturaHastaFinal`
-  creado y luego eliminado dos veces) — no reinventar una "altura
-  medida contra el viewport", el criterio ya decidido es el de arriba.
+  Vista lista, Cronograma) no fijan altura en absoluto: el contenido
+  decide, igual que cualquier otra sección de la página.
 - **Gotcha de flexbox**: `min-h-0`/`min-w-0` en hijos flex es necesario
-  para que `overflow-auto` funcione y para truncar texto — apareció más
-  de una vez.
+  para que `overflow-auto` funcione y para truncar texto.
 
 ## Arquitectura / convenciones del dominio
 
@@ -152,6 +146,37 @@ necesitan rebuild, solo restart si dependen de algo que cambió.
   `backend/src/utils/autorizacion.js` — basado en `proyecto_usuarios`
   (rol responsable/colaborador) + `proyectos.id_creador` + rol global del
   usuario (superadmin/ejecutivo). **No** depende de la DG del usuario.
+- **Almacén de objetos**: todo acceso pasa por `almacen` de
+  `backend/src/utils/minio.js`, que antepone `MINIO_PREFIX` (separación
+  QA/prod dentro de un solo bucket, requisito DGTIC). No llamar a
+  `minioClient` directo para operar sobre claves (hay una prueba que lo
+  detecta). La BD guarda la clave sin prefijo. Los archivos llegan al
+  navegador solo por el backend (`utils/transmitirObjeto.js`: flujo,
+  Range, 404): nada de URLs prefirmadas ni de apuntar al almacén desde el
+  frontend. Vista previa = `/:id/ver` (inline), descarga =
+  `/:id/descargar` (attachment).
+- **Nunca el token de sesión en una URL** (`?token=` ya no se acepta en
+  ningún endpoint). Los endpoints de archivo (`routes/archivos.routes.js`,
+  montados antes de `verificarToken`) aceptan la cabecera o un boleto
+  efímero `?boleto=` (`utils/boletoArchivo.js`: firmado con clave
+  derivada, propósito propio, ligado a persona + objeto + acción, 60 s
+  por `BOLETO_ARCHIVO_TTL_SEGUNDOS`). En el frontend, `api/archivos.js`:
+  vista previa con axios a Blob (URL `blob:` para el visor), descarga con
+  boleto pedido al hacer clic (`hooks/useDescargaArchivo.js`).
+- **Límites de tiempo del cliente HTTP** (`frontend/src/api/limites.js`):
+  peticiones normales 30 s; operaciones de proceso (exportar, duplicar,
+  importar) con `conTiempoDeProceso()` 5 min; subidas y descargas grandes
+  con `transferir()`/`subirArchivo()` de `api/transferencias.js`, que NO
+  tienen límite total corto: se cancelan si dejan de avanzar 60 s (tope 60
+  min). Toda subida nueva debe ir por `subirArchivo` con `onProgreso` +
+  `<ProgresoSubida>` y mostrar el error con `mensajeDeError()`. Del lado
+  del servidor, `TIEMPO_MAXIMO_PETICION_SEGUNDOS` (Node corta a 300 s si
+  no). La tabla completa de la cadena y los requisitos para nginx/F5
+  intermedios: sección 12 de `deploy/README.md`.
+- **Despliegue SEDATU**: `deploy/docker-compose.sedatu.yml` +
+  `backend/Dockerfile.sedatu` (solo backend, un puerto, BD y almacén
+  externos, frontend nativo). Es independiente de
+  `docker-compose.prod.yml`; ver sección 11 de `deploy/README.md`.
 - **DGs (Direcciones Generales) de un proyecto**: se calculan
   automáticamente (`obtenerDGsProyecto` en
   `backend/src/db/queries/proyectos.queries.js`) a partir de quién es

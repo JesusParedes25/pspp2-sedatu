@@ -11,7 +11,7 @@
  *   className  — Clases adicionales para el contenedor
  */
 import { useState, useEffect, useRef } from 'react';
-import { Plus, Check, X } from 'lucide-react';
+import { Check, X } from 'lucide-react';
 import * as catalogosApi from '../../api/catalogos';
 
 const TIPOS_FIJOS = ['prioridad', 'estatus'];
@@ -91,7 +91,7 @@ export default function CatalogSelector({ tipo, value, onChange, label, required
         required={required}
         disabled={cargando}
       >
-        <option value="">— Seleccionar —</option>
+        <option value="">(Seleccionar)</option>
         {opciones.map(op => (
           <option key={op.id} value={op.valor}>{op.valor}</option>
         ))}

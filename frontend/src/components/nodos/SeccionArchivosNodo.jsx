@@ -22,6 +22,10 @@ import { useState, useEffect } from 'react';
 import { FileText, Link2, Plus, Upload, Trash2, AlertTriangle, Loader2, ChevronRight, Paperclip } from 'lucide-react';
 import * as evidenciasApi from '../../api/evidencias';
 import * as actividadApi from '../../api/actividad';
+import * as archivosApi from '../../api/archivos';
+import { useDescargaArchivo } from '../../hooks/useDescargaArchivo';
+import { mensajeDeError } from '../../api/transferencias';
+import ProgresoSubida from '../common/ProgresoSubida';
 import FilePreviewModal from '../evidencias/FilePreviewModal';
 import FilaDocumentoPendiente from './FilaDocumentoPendiente';
 import { permisosDeNodo } from '../../hooks/usePermisos';
@@ -33,6 +37,7 @@ const idPendiente = () => `p${++contadorPendiente}`;
 
 export default function SeccionArchivosNodo({ evidencias, tipo, id, onRecargar, permisos: permisosProyecto, capturaPrimero = false }) {
   const { mostrarToast } = useUI();
+  const { descargar, descargando } = useDescargaArchivo();
   const permisos = permisosDeNodo(permisosProyecto, tipo, id);
   // Una tarea no tiene tabla de evidencias propia (nunca la tuvo) — sus
   // adjuntos viven en el stream unificado `actividad` (tipo_evento='archivo'),
@@ -91,15 +96,21 @@ export default function SeccionArchivosNodo({ evidencias, tipo, id, onRecargar, 
   // solo la fila en la base de datos). Secuencial, no Promise.all: son
   // peticiones multipart contra el mismo nodo — más simple de seguir en el
   // log del servidor, mismo criterio que ModalRegistrarAvance.
+  const [subida, setSubida] = useState(null); // { nombre, fraccion } del archivo en curso
   const [guardarPendientes, guardando] = useEnvioUnico(async () => {
     const total = pendientes.length;
+    let enCurso = null;
     try {
       for (const p of pendientes) {
         const metadatos = { categoria: p.categoria, notas: p.notas, titulo: p.titulo?.trim() || null };
         if (p.modo === 'archivo') {
-          if (esActividad) await actividadApi.subirArchivoActividad(tipo, id, p.archivo, metadatos);
-          else if (tipo === 'etapa') await evidenciasApi.subirEvidenciaEtapa(id, p.archivo, metadatos);
-          else await evidenciasApi.subirEvidenciaAccion(id, p.archivo, metadatos);
+          enCurso = p.archivo.name;
+          setSubida({ nombre: enCurso, fraccion: 0 });
+          const opciones = { onProgreso: (fraccion) => setSubida({ nombre: p.archivo.name, fraccion }) };
+          if (esActividad) await actividadApi.subirArchivoActividad(tipo, id, p.archivo, metadatos, opciones);
+          else if (tipo === 'etapa') await evidenciasApi.subirEvidenciaEtapa(id, p.archivo, metadatos, opciones);
+          else await evidenciasApi.subirEvidenciaAccion(id, p.archivo, metadatos, opciones);
+          enCurso = null;
         } else if (p.url.trim()) {
           if (esActividad) await actividadApi.registrarLinkActividad(tipo, id, p.url.trim(), metadatos);
           else if (tipo === 'etapa') await evidenciasApi.registrarLinkEtapa(id, p.url.trim(), metadatos);
@@ -111,7 +122,13 @@ export default function SeccionArchivosNodo({ evidencias, tipo, id, onRecargar, 
       mostrarToast(total > 1 ? `${total} documentos guardados` : 'Documento guardado', 'exito');
     } catch (err) {
       console.error('Error subiendo documentos:', err);
-      mostrarToast(err.response?.data?.mensaje || 'No se pudo subir el documento', 'error');
+      const motivo = mensajeDeError(err, 'No se pudo subir el documento.');
+      mostrarToast(enCurso ? `No se pudo subir «${enCurso}». ${motivo}` : motivo, 'error');
+      // Los que ya se guardaron antes del que falló sí quedaron: recargar
+      // para que se vean y no se vuelvan a subir.
+      onRecargar?.();
+    } finally {
+      setSubida(null);
     }
   });
 
@@ -158,12 +175,12 @@ export default function SeccionArchivosNodo({ evidencias, tipo, id, onRecargar, 
           <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs mt-2">
             <div><span className="text-gray-400">Categoría:</span> <span className="text-gray-700 font-medium">{detalleEv.categoria}</span></div>
             <div><span className="text-gray-400">Tipo:</span> <span className="text-gray-700 font-medium">{esLink ? 'Enlace externo' : 'Archivo'}</span></div>
-            <div><span className="text-gray-400">Subido por:</span> <span className="text-gray-700 font-medium">{detalleEv.autor_nombre || '—'}</span></div>
+            <div><span className="text-gray-400">Subido por:</span> <span className="text-gray-700 font-medium">{detalleEv.autor_nombre || '-'}</span></div>
             <div><span className="text-gray-400">Fecha:</span> <span className="text-gray-700 font-medium">
-              {detalleEv.created_at ? new Date(detalleEv.created_at).toLocaleDateString('es-MX', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'}
+              {detalleEv.created_at ? new Date(detalleEv.created_at).toLocaleDateString('es-MX', { day: '2-digit', month: 'short', year: 'numeric' }) : '-'}
             </span></div>
             <div><span className="text-gray-400">Hora:</span> <span className="text-gray-700 font-medium">
-              {detalleEv.created_at ? new Date(detalleEv.created_at).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' }) : '—'}
+              {detalleEv.created_at ? new Date(detalleEv.created_at).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' }) : '-'}
             </span></div>
             {!esLink && detalleEv.tamano_bytes && (
               <div><span className="text-gray-400">Tamaño:</span> <span className="text-gray-700 font-medium">
@@ -197,10 +214,11 @@ export default function SeccionArchivosNodo({ evidencias, tipo, id, onRecargar, 
                   className="flex items-center gap-1 px-3 py-1 bg-[#7B1C3E] text-white text-xs rounded hover:bg-[#5a1430]">
                   <FileText size={12} /> Vista previa
                 </button>
-                <a href={esActividad ? actividadApi.obtenerUrlDescargaActividad(detalleEv.id) : evidenciasApi.obtenerUrlDescarga(detalleEv.id)} target="_blank" rel="noreferrer"
-                  className="flex items-center gap-1 px-3 py-1 border border-gray-300 text-gray-700 text-xs rounded hover:bg-gray-100">
+                <button type="button" disabled={descargando}
+                  onClick={() => descargar(esActividad ? archivosApi.fuenteActividad(detalleEv.id) : archivosApi.fuenteEvidencia(detalleEv.id))}
+                  className="flex items-center gap-1 px-3 py-1 border border-gray-300 text-gray-700 text-xs rounded hover:bg-gray-100 disabled:opacity-60">
                   <Upload size={12} className="rotate-180" /> Descargar
-                </a>
+                </button>
               </>
             )}
             {/* Eliminar solo para evidencias del modelo viejo (etapa/acción)
@@ -216,7 +234,7 @@ export default function SeccionArchivosNodo({ evidencias, tipo, id, onRecargar, 
           {previewEv && (
             <FilePreviewModal
               evidencia={previewEv}
-              urlOverride={esActividad && previewEv.tipo_medio !== 'link' ? actividadApi.obtenerUrlDescargaActividad(previewEv.id) : undefined}
+              fuente={esActividad && previewEv.tipo_medio !== 'link' ? archivosApi.fuenteActividad(previewEv.id) : undefined}
               onClose={() => setPreviewEv(null)}
             />
           )}
@@ -310,6 +328,8 @@ export default function SeccionArchivosNodo({ evidencias, tipo, id, onRecargar, 
           ))}
         </div>
       )}
+
+      {subida && <ProgresoSubida nombre={subida.nombre} fraccion={subida.fraccion} className="mb-2" />}
 
       {pendientes.some(p => p.modo === 'liga') && (
         <div className="flex items-start gap-1.5 bg-amber-50 border border-amber-200 rounded px-2 py-1.5 mb-2">

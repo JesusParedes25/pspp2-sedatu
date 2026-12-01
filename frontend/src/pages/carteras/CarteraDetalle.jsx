@@ -14,7 +14,7 @@ import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft, Briefcase, Pencil, Trash2, AlertTriangle, Clock,
   LayoutDashboard, FolderKanban, Plus, Star, X, Loader2, Building2,
-  Calendar, Map, Activity, Shield, Target, MessageSquare, Layers,
+  Calendar, Map, Activity, Shield, Target, Layers,
 } from 'lucide-react';
 import { useCartera } from '../../hooks/useCarteras';
 import { useUI } from '../../context/UIContext';
@@ -54,8 +54,6 @@ function MetricaCard({ icono: Icono, titulo, valor, color }) {
     </div>
   );
 }
-
-const GUINDA = '#7B1C3E';
 
 // Misma tarjeta de indicadores que el Tablero (IndicadoresResumen en
 // Inicio.jsx) — agrupa por tipo, muestra barra de meta si tiene meta_global
@@ -145,7 +143,7 @@ export default function CarteraDetalle() {
               )}
               {cartera.responsable_nombre && <span>Responsable: {cartera.responsable_nombre}</span>}
               {(cartera.fecha_inicio || cartera.fecha_fin) && (
-                <span>{cartera.fecha_inicio?.slice(0, 10) || '—'} a {cartera.fecha_fin?.slice(0, 10) || '—'}</span>
+                <span>{cartera.fecha_inicio?.slice(0, 10) || '-'} a {cartera.fecha_fin?.slice(0, 10) || '-'}</span>
               )}
             </div>
           </div>
@@ -517,8 +515,8 @@ function FilaProyectoCartera({ proyecto, carteraId, onCambio }) {
           <span className="text-xs font-semibold text-gray-700 tabular-nums">{avance}%</span>
         </div>
       </td>
-      <td className="py-2.5 pr-3 text-xs text-gray-600 whitespace-nowrap">{proyecto.creador_nombre || '—'}</td>
-      <td className="py-2.5 pr-3 text-xs text-gray-600 whitespace-nowrap">{fechaMostrada?.slice(0, 10) || '—'}</td>
+      <td className="py-2.5 pr-3 text-xs text-gray-600 whitespace-nowrap">{proyecto.creador_nombre || '-'}</td>
+      <td className="py-2.5 pr-3 text-xs text-gray-600 whitespace-nowrap">{fechaMostrada?.slice(0, 10) || '-'}</td>
       <td className="py-2.5 text-right whitespace-nowrap">
         {!proyecto.es_principal && (
           <button onClick={marcarPrincipal} disabled={procesando} className="text-[11px] text-gray-400 hover:text-guinda-600 disabled:opacity-40 mr-2">
@@ -577,7 +575,7 @@ function VistaPorEtapa({ etapas, proyectos }) {
           ))}
         </select>
         <span className="text-[11px] text-gray-400">
-          {grupo.items.length} de {proyectos.length} proyectos de la cartera · avance promedio {promedio}%
+          {grupo.items.length} de {proyectos.length} proyecto{proyectos.length !== 1 ? 's' : ''} de la cartera · avance promedio {promedio}%
         </span>
       </div>
 
@@ -642,8 +640,8 @@ function FilaEtapaCartera({ etapa }) {
           <span className="text-xs font-semibold text-gray-700 tabular-nums">{avance}%</span>
         </div>
       </td>
-      <td className="py-2.5 pr-3 text-xs text-gray-600 whitespace-nowrap">{etapa.responsable_nombre || '—'}</td>
-      <td className="py-2.5 pr-3 text-xs text-gray-600 whitespace-nowrap">{fecha || '—'}</td>
+      <td className="py-2.5 pr-3 text-xs text-gray-600 whitespace-nowrap">{etapa.responsable_nombre || '-'}</td>
+      <td className="py-2.5 pr-3 text-xs text-gray-600 whitespace-nowrap">{fecha || '-'}</td>
     </tr>
   );
 }
@@ -696,7 +694,7 @@ function ModalEliminarCartera({ cartera, onCerrar, onEliminada }) {
   }
 
   return (
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 p-4" onClick={onCerrar}>
+    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 p-4">
       <div className="bg-white rounded-xl shadow-2xl w-full max-w-md" onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-gray-100">
           <div className="flex items-center gap-2">
@@ -716,7 +714,7 @@ function ModalEliminarCartera({ cartera, onCerrar, onEliminada }) {
           ) : afectados > 0 ? (
             <div className="bg-amber-50 border border-amber-200 rounded-lg p-3">
               <p className="text-xs text-amber-800">
-                ⚠ <strong>{afectados}</strong> proyecto(s) tienen esta cartera como su cartera <strong>principal</strong> — al eliminarla, quedarán sin cartera principal (podrás asignarles otra después).
+                ⚠ <strong>{afectados}</strong> proyecto(s) tienen esta cartera como su cartera <strong>principal</strong>: al eliminarla, quedarán sin cartera principal (podrás asignarles otra después).
               </p>
             </div>
           ) : (

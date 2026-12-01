@@ -9,23 +9,29 @@
     "seed": "node src/db/seeders/index.js",
     "seed:base": "node src/db/seeders/index.js --base",
     "migrate": "node src/db/migrate.js",
-    "test": "jest --verbose"
+    "test": "jest --verbose",
+    "lint": "eslint ."
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
     "express": "^4.18.2",
+    "express-rate-limit": "^7.5.1",
     "helmet": "^8.3.0",
     "jsonwebtoken": "^9.0.2",
     "minio": "^7.1.3",
     "morgan": "^1.10.0",
     "multer": "^1.4.5-lts.1",
+    "nodemailer": "^10.6.1",
     "pg": "^8.11.3",
     "shapefile": "^0.6.6",
     "uuid": "^9.0.0",
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.14.0",
+    "globals": "^17.14.0",
     "jest": "^30.3.0",
     "nodemon": "^3.0.2"
   }

@@ -2,7 +2,7 @@
  * ARCHIVO: acciones.controller.js
  * PROPÓSITO: Manejar las peticiones HTTP de acciones.
  *
- * MINI-CLASE: Acciones y el recálculo en cascada
+ * NOTA TÉCNICA: Acciones y el recálculo en cascada
  * ─────────────────────────────────────────────────────────────────
  * Las acciones son el ÚNICO nivel donde el porcentaje se edita
  * manualmente. Cuando se actualiza porcentaje_avance de una acción,
@@ -17,13 +17,13 @@ const pool = require('../db/pool');
 const { cambiarEstado: cambiarEstadoUtil, tipoRealAccion, verificarAutoCompletarPadre } = require('../utils/validaciones-estado');
 const { recalcularEtapa, recalcularProyecto } = require('../utils/recalculos');
 const avanceSemaforo = require('../utils/avance-semaforo');
-const { recalcularAportacionesProyecto } = require('../db/queries/aportaciones.queries');
+const { procesarCambioNodo } = require('../db/queries/aportaciones.queries');
 const { tienePeldanoNodo, minimoParaPatchNodo } = require('../utils/autorizacion');
 const municipiosNodoQueries = require('../db/queries/municipios-nodo.queries');
 const { sincronizarCobertura } = require('../db/queries/cobertura-sync.queries');
-const { recalcularIndicadoresProyecto } = require('../db/queries/indicadores.queries');
 const actividadQueries = require('../db/queries/actividad.queries');
 const { puedeGestionarNodo } = require('../utils/autorizacion');
+const { registrarAuditoria } = require('../utils/auditoria');
 
 // GET /etapas/:id/acciones — Listar acciones de una etapa
 async function listarPorEtapa(req, res, next) {
@@ -222,19 +222,6 @@ async function crearSubaccion(req, res, next) {
   }
 }
 
-// PUT /subacciones/:id/toggle — Alternar subacción Completada/Pendiente
-async function toggleSubaccion(req, res, next) {
-  try {
-    const resultado = await accionesQueries.toggleSubaccion(req.params.id);
-    res.json({ datos: resultado, mensaje: 'Subacción actualizada' });
-  } catch (err) {
-    if (err.message.includes('no encontrada') || err.message.includes('no es una')) {
-      return res.status(400).json({ error: true, mensaje: err.message, codigo: 'VALIDACION_NEGOCIO' });
-    }
-    next(err);
-  }
-}
-
 // POST /proyectos/:id/importar-csv — Importar estructura desde CSV
 async function importarCSV(req, res, next) {
   try {
@@ -325,7 +312,12 @@ async function patchAvanceSemaforo(req, res, next) {
   const { avance_actual, semaforo, estado, prioridad, fecha_limite, fecha_inicio,
           escala_territorial, instrumento, cve_ent, cve_mun, id_zm, tipo, id_responsable,
           instancia_responsable, enlace_responsable, nombre, descripcion, observaciones,
-          estatus_cualitativo, municipios, motivo_bloqueo, nota_resolucion } = req.body;
+          estatus_cualitativo, municipios, motivo_bloqueo, nota_resolucion, sumar_aportaciones } = req.body;
+  // Casilla "Sumar aportación a X" del modal de Registrar avance —
+  // desmarcada, el avance/estado se guarda igual pero no se inserta
+  // ningún movimiento de indicador (ver aportaciones.queries.js::
+  // procesarCambioNodo).
+  const sumarAportaciones = sumar_aportaciones !== false;
 
   const minimo = minimoParaPatchNodo(req.body);
   if (!(await tienePeldanoNodo(req.usuario, 'accion', accionId, minimo))) {
@@ -390,6 +382,7 @@ async function patchAvanceSemaforo(req, res, next) {
     }
 
     // ── Avance actual (solo hojas) ──
+    let avanceAuditoria = null; // { anterior, nuevo } si de verdad cambia avance_actual (ver registrarAuditoria más abajo)
     if (avance_actual !== undefined && esHoja) {
       // Determinar estado efectivo (puede venir en el mismo request)
       const estadoEfectivo = estado || accion.estado;
@@ -406,6 +399,7 @@ async function patchAvanceSemaforo(req, res, next) {
         // En_proceso: editable 0-99
         if (avance_actual === null) {
           sets.push(`avance_actual = NULL, avance_override = FALSE`);
+          avanceAuditoria = { anterior: accion.avance_actual, nuevo: null };
         } else {
           const v = parseInt(avance_actual);
           if (isNaN(v) || v < 0) {
@@ -419,6 +413,7 @@ async function patchAvanceSemaforo(req, res, next) {
           sets.push(`avance_actual = $${idx}, avance_override = TRUE, porcentaje_avance = $${idx + 1}`);
           params.push(v); idx++;
           params.push(v); idx++;
+          avanceAuditoria = { anterior: accion.avance_actual, nuevo: v };
         }
       }
     }
@@ -443,9 +438,12 @@ async function patchAvanceSemaforo(req, res, next) {
       params.push(prioridad); idx++;
     }
 
-    // Fecha límite
+    // Fecha límite — espejada también a fecha_fin (ver mismo criterio en
+    // acciones.queries.js::crearAccionEnEtapa/EnProyecto): si esto solo
+    // tocara fecha_limite, Cronograma/Agenda/exportaciones seguirían
+    // mostrando la fecha_fin vieja después de editar la ficha.
     if (fecha_limite !== undefined) {
-      sets.push(`fecha_limite = $${idx}`);
+      sets.push(`fecha_limite = $${idx}, fecha_fin = $${idx}`);
       params.push(fecha_limite || null); idx++;
     }
     if (fecha_inicio !== undefined) {
@@ -508,12 +506,13 @@ async function patchAvanceSemaforo(req, res, next) {
       await recalcularProyecto(accion.id_proyecto, client);
     }
 
-    // ── PART 2: Recalcular indicadores afectados ──
-    const proyectoId = await avanceSemaforo.obtenerProyectoId('accion', accionId, client);
-    if (proyectoId) {
-      await recalcularIndicadoresProyecto(proyectoId, client);
-      await recalcularAportacionesProyecto(proyectoId, client);
-    }
+    // ── PART 2: movimientos de indicador por las aportaciones de ESTA
+    // acción (no un recálculo del proyecto completo) — cubre tanto el
+    // estado recién cambiado arriba (cambiarEstadoUtil) como un avance
+    // tocado en este mismo PATCH sin cambiar estado (aportación
+    // proporcional). Se llama después del UPDATE de acciones de abajo,
+    // nunca antes — necesita leer el estado/avance ya guardado.
+    await procesarCambioNodo('accion', accionId, { sumarAportaciones, idUsuario: req.usuario?.id }, client);
 
     // Stream de actividad: registrar cambios de estatus/avance (misma transacción)
     if (estadoCambiado) {
@@ -529,6 +528,13 @@ async function patchAvanceSemaforo(req, res, next) {
         idUsuario: req.usuario?.id, contenido: `Avance actualizado a ${avance_actual ?? 0}%`,
         metadata: { avance_actual },
       }, client);
+    }
+    if (avanceAuditoria) {
+      await registrarAuditoria({
+        tabla: 'acciones', registroId: accionId, campoModificado: 'avance_actual',
+        valorAnterior: avanceAuditoria.anterior, valorNuevo: avanceAuditoria.nuevo,
+        idUsuario: req.usuario?.id, client
+      });
     }
     if (estatus_cualitativo !== undefined) {
       await actividadQueries.crearActividad({

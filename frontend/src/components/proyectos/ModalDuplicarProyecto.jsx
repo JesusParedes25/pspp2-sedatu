@@ -4,7 +4,7 @@
  *            varios proyectos repiten el mismo armazón de etapas y
  *            acciones, y capturarlo de cero cada vez es trabajo mecánico.
  *
- * MINI-CLASE: qué se copia y qué no, dicho en la propia interfaz
+ * NOTA TÉCNICA: qué se copia y qué no, dicho en la propia interfaz
  * ─────────────────────────────────────────────────────────────────
  * La duda de quien duplica siempre es la misma: "¿se va a llevar el
  * avance del proyecto viejo?". Por eso la respuesta está a la vista y
@@ -16,6 +16,7 @@
  */
 import { useState, useEffect } from 'react';
 import { X, Loader2, Copy, Search, Calendar, MapPin, BarChart3, Users, Paperclip, Check } from 'lucide-react';
+import { mensajeDeError } from '../../api/transferencias';
 import * as proyectosApi from '../../api/proyectos';
 import * as etapasApi from '../../api/etapas';
 import { useEnvioUnico } from '../../hooks/useEnvioUnico';
@@ -108,7 +109,7 @@ export default function ModalDuplicarProyecto({ proyectoOrigen = null, onCerrar,
       mostrarToast?.('Proyecto duplicado', 'exito');
       onDuplicado?.(res.datos);
     } catch (err) {
-      setError(err.response?.data?.mensaje || 'No se pudo duplicar el proyecto.');
+      setError(mensajeDeError(err, 'No se pudo duplicar el proyecto.'));
     }
   });
 
@@ -117,10 +118,10 @@ export default function ModalDuplicarProyecto({ proyectoOrigen = null, onCerrar,
   // "Hay algo que perder" en cuanto se elige un origen — la búsqueda y
   // selección entre candidatos (y el nombre/opciones que se ajustan
   // después) es el esfuerzo real, no solo texto en un campo.
-  const { cerrarPorFondo, cerrarConConfirmacion } = useCierreConDatosSinGuardar(origen !== null, onCerrar);
+  const { cerrarConConfirmacion } = useCierreConDatosSinGuardar(origen !== null, onCerrar);
 
   return (
-    <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={cerrarPorFondo}>
+    <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
       <div className="bg-white rounded-xl shadow-xl w-full max-w-lg max-h-[85vh] flex flex-col" onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-gray-100 flex-shrink-0">
           <div className="flex items-center gap-2">
@@ -186,6 +187,10 @@ export default function ModalDuplicarProyecto({ proyectoOrigen = null, onCerrar,
                   <span className="text-xs text-gray-400 flex items-center gap-1.5">
                     <Loader2 size={12} className="animate-spin" /> Revisando la estructura...
                   </span>
+                ) : estructura.fallo ? (
+                  <p className="text-xs text-red-600">
+                    No se pudo revisar la estructura de este proyecto — puede que no tengas acceso a él.
+                  </p>
                 ) : total === 0 ? (
                   <p className="text-xs text-amber-700">
                     Este proyecto todavía no tiene estructura capturada: se creará el proyecto nuevo vacío.

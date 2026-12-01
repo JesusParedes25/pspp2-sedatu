@@ -7,7 +7,7 @@
  *            "Detalle" para no chocar con el nombre de la subpestaña
  *            "Detalle" de al lado.
  *
- * MINI-CLASE: por qué el header aquí es distinto al de Detalle
+ * NOTA TÉCNICA: por qué el header aquí es distinto al de Detalle
  * ─────────────────────────────────────────────────────────────────
  * FichaNodo ya trae su propio encabezado (lineage + chips + título) — este
  * drawer solo necesita, arriba de eso, la barra de pestañas Propiedades/
@@ -142,7 +142,7 @@ export default function PanelDrawer({ nodo, proyectoId, permisos, arbol, onActua
         </div>
       ) : (
         <div className="flex-1 overflow-y-auto px-3 py-3">
-          <ActividadStream tipo={tipo} id={id} titulo={data.nombre} soloLectura={soloLecturaNodo} onCambiado={onActualizado} />
+          <ActividadStream tipo={tipo} id={id} titulo={data.nombre} proyectoId={proyectoId} soloLectura={soloLecturaNodo} onCambiado={onActualizado} />
         </div>
       )}
     </aside>
