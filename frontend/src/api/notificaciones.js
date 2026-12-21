@@ -26,7 +26,7 @@
  * sea un clic o una tecla) debe NO hacer.
  * ─────────────────────────────────────────────────────────────────
  */
-import client from './client';
+import client, { invalidarSesion } from './client';
 
 const BASE_URL = (import.meta.env.VITE_API_URL || '/api/v1').replace(/\/$/, '');
 
@@ -44,6 +44,31 @@ export function suscribirEnVivo(onAviso) {
           headers: { Authorization: `Bearer ${token}` },
           signal: controlador.signal,
         });
+
+        // La conexión pudo cerrarse (desmontaje) mientras el fetch seguía
+        // en vuelo sin llegar a abortarse a tiempo.
+        if (!activo) return;
+
+        // 401/403: el token con el que se abrió esta conexión ya no sirve
+        // (expiró, se revocó, o el servidor lo rechaza) y nunca se vuelve
+        // a leer de sessionStorage — reintentar con backoff repetiría la
+        // misma falla para siempre contra un token muerto. En vez de
+        // depender de que el polling de respaldo (api/client.js, que sí
+        // lee sessionStorage en cada petición) sea quien más tarde note la
+        // sesión caída, este canal entra al mismo flujo de "sesión
+        // inválida" y deja de reintentar.
+        if (resp.status === 401 || resp.status === 403) {
+          activo = false;
+          let codigo;
+          try {
+            ({ codigo } = await resp.json());
+          } catch {
+            // Cuerpo vacío o no JSON — se invalida la sesión igual.
+          }
+          invalidarSesion(codigo);
+          return;
+        }
+
         if (!resp.ok || !resp.body) throw new Error(`SSE respondió ${resp.status}`);
 
         const lector = resp.body.getReader();

@@ -46,21 +46,29 @@ const MOTIVOS_SESION = {
   AUTH_SESSION_REVOKED: 'revocada',
 };
 
+// Limpia la sesión del lado del cliente y manda a /login. Único punto de
+// esta reacción para que cualquier canal que hable con el backend sin
+// pasar por este axios (p. ej. el SSE de notificaciones, que usa fetch
+// crudo — ver api/notificaciones.js) pueda reaccionar igual que el
+// interceptor de abajo ante un 401, en vez de reinventar la limpieza.
+export function invalidarSesion(codigo) {
+  sessionStorage.removeItem('pspp_token');
+  sessionStorage.removeItem('pspp_usuario');
+  // Señal de un solo uso para la próxima carga de /login (se borra de
+  // inmediato al leerse), no un dato de sesión — por eso siempre en
+  // sessionStorage, incluso en el navegador que sí usa localStorage
+  // para el token. window.location.href hace una recarga completa,
+  // así que no hay forma de pasar esto por estado de React.
+  sessionStorage.setItem('pspp_sesion_expirada', MOTIVOS_SESION[codigo] || 'generico');
+  window.location.href = '/login';
+}
+
 // Después de cada respuesta: si la sesión ya no sirve, limpiarla y redirigir
 client.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response?.status === 401) {
-      sessionStorage.removeItem('pspp_token');
-      sessionStorage.removeItem('pspp_usuario');
-      // Señal de un solo uso para la próxima carga de /login (se borra de
-      // inmediato al leerse), no un dato de sesión — por eso siempre en
-      // sessionStorage, incluso en el navegador que sí usa localStorage
-      // para el token. window.location.href hace una recarga completa,
-      // así que no hay forma de pasar esto por estado de React.
-      const codigo = error.response?.data?.codigo;
-      sessionStorage.setItem('pspp_sesion_expirada', MOTIVOS_SESION[codigo] || 'generico');
-      window.location.href = '/login';
+      invalidarSesion(error.response?.data?.codigo);
     }
     return Promise.reject(error);
   }
